@@ -15,8 +15,7 @@ import java.util.Locale;
 import java.util.Map;
 
 public class EmployeeProjectReferenceData {
-    private static final String FILE_NAME = "employee-categorys.xlsx";
-    private static final String CATEGORY_SHEET_NAME = "Categorys";
+    private static final String CATEGORY_SHEET_NAME = "Teams";
     private static final String PROJECTS_SHEET_NAME = "Projects";
 
     private final Map<String, String> categoryByEmployeeNumber = new HashMap<>();
@@ -25,10 +24,7 @@ public class EmployeeProjectReferenceData {
 
     public static EmployeeProjectReferenceData load() throws IOException {
         EmployeeProjectReferenceData data = new EmployeeProjectReferenceData();
-        try (InputStream is = EmployeeProjectReferenceData.class.getClassLoader().getResourceAsStream(FILE_NAME)) {
-            if (is == null) {
-                throw new IOException(FILE_NAME + " not found in resources");
-            }
+        try (InputStream is = RatesFile.open()) {
             data.load(is);
         }
         return data;
@@ -55,7 +51,7 @@ public class EmployeeProjectReferenceData {
             }
 
             String employeeNumber = normalizeEmployeeNumber(row.getCell(0), formatter);
-            String category = formatter.formatCellValue(row.getCell(2)).trim();
+            String category = ReferenceData.normalizeGroupId(formatter.formatCellValue(row.getCell(2)));
             if (!employeeNumber.isEmpty() && !category.isEmpty()) {
                 categoryByEmployeeNumber.put(employeeNumber, category);
             }

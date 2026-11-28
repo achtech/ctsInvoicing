@@ -1,15 +1,15 @@
 package invoicing.service;
 
-import invoicing.Helper.GroupAggregator;
 import invoicing.Helper.Helper;
+import invoicing.Helper.RatesFile;
 import invoicing.Helper.ReferenceData;
 import invoicing.entities.ServiceTeam;
 import invoicing.Helper.ExtSettings;
 import invoicing.service.ext.ExcelReader;
-import invoicing.service.ext.ExtMappingPrompt;
 import invoicing.service.ext.ExtMappingResolver;
 import invoicing.service.ext.ServiceTeamParser;
 import invoicing.service.month.ExecuteService;
+import invoicing.service.rate.GroupAssigner;
 import invoicing.service.rate.InputFilesReader;
 import invoicing.service.rate.InputRowProcessor;
 import invoicing.service.rate.OutputWriter;
@@ -28,6 +28,7 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.math.BigDecimal;
 import java.text.Normalizer;
 import java.time.Month;
 import java.time.LocalDateTime;
@@ -49,16 +50,76 @@ public class UnifiedExecutionService {
         void log(String message);
 
         void setProgress(int value, String barLabel, String detail);
+
+        /**
+         * Asks the user, all at once, the Group ID of the employees that can't be decided automatically:
+         * missing from the Teams sheet of Rates.xlsx, or whose Teams group has another rate than the invoiced rate.
+         * Returns employee number → chosen Group ID; an employee left out is not changed (empty map when cancelled
+         * or when no UI is available).
+         */
+        default Map<String, String> chooseGroupIds(List<GroupAssigner.GroupQuestion> questions) {
+            return Map.of();
+        }
+
+        /**
+         * Asks the user the Project EXT / Descr EXT of projects that have no saved mapping (edited in place).
+         * Returns false when cancelled or when no UI is available.
+         */
+        default boolean askMissingExt(List<ExtSettings.ExtMapping> missing) {
+            return false;
+        }
+
+        /**
+         * Called when a module ends.
+         *
+         * @param module  "Rate", "ExtCode" or "Month"
+         * @param summary short result ("13 groups · €65,045.37") or the reason it failed
+         * @param output  the file or folder produced, or null
+         */
+        default void moduleFinished(String module, boolean success, String summary, File output) {
+        }
+
+        /** Result of a control check of a module, e.g. Rate report total vs the totals written in the input files. */
+        default void moduleCheck(String module, boolean ok, String message) {
+        }
     }
 
-    private ExtMappingPrompt extPrompt;
+    /** What the dashboard shows for an input file before running. */
+    public static final class FileCheck {
+        /** Sheet the Rate module will read (the one after "Ajustes"), or null. */
+        public final String rateSheet;
+        /** Number of "Facturación" sheets (months for the Month module). */
+        public final int facturacionSheets;
+        /** Error message when the file could not be opened, otherwise null. */
+        public final String error;
 
-    /** Dialog used to ask for the Project EXT / Descr EXT of projects that have none saved. */
-    public void setExtMappingPrompt(ExtMappingPrompt extPrompt) {
-        this.extPrompt = extPrompt;
+        FileCheck(String rateSheet, int facturacionSheets, String error) {
+            this.rateSheet = rateSheet;
+            this.facturacionSheets = facturacionSheets;
+            this.error = error;
+        }
     }
 
-    public File runUnified(File targetDir, List<File> inputs, int months, boolean useManual, Listener listener) {
+    /** Opens the file read-only and reports what each module will find in it. */
+    public static FileCheck checkFile(File file) {
+        try (Workbook wb = WorkbookFactory.create(file, null, true)) {
+            Sheet rateSheet = InputFilesReader.findSheetAfterAjustes(wb);
+            int facturacion = 0;
+            for (int i = 0; i < wb.getNumberOfSheets(); i++) {
+                String n = Normalizer.normalize(wb.getSheetName(i).toLowerCase(Locale.ROOT), Normalizer.Form.NFD)
+                        .replaceAll("\\p{M}+", "");
+                if (n.contains("facturacion")) {
+                    facturacion++;
+                }
+            }
+            return new FileCheck(rateSheet == null ? null : rateSheet.getSheetName(), facturacion, null);
+        } catch (Exception e) {
+            return new FileCheck(null, 0, e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+        }
+    }
+
+    public File runUnified(File targetDir, List<File> inputs, int months, boolean useManual,
+                           String cliente, String proyecto, Listener listener) {
         LocalDateTime now = LocalDateTime.now();
         List<String> monthNamesSpa = detectRequestedMonthsSpanish(inputs, months, useManual, listener);
         String currentMonthStr = buildPeriodToken(monthNamesSpa, now.getYear());
@@ -80,7 +141,7 @@ public class UnifiedExecutionService {
         listener.log("Months mode   : " + (useManual ? "MANUAL (" + months + " months)" : "AUTO-DETECT from Facturacion sheets"));
         listener.log("Detected months: " + (monthNamesSpa.isEmpty() ? "(none)" : String.join(", ", monthNamesSpa)));
 
-        runRateModule(now, rateFolder, inputs, months, useManual, periodDisplay, listener);
+        runRateModule(rateFolder, inputs, periodDisplay, cliente, proyecto, listener);
         runExtModule(extFolder, inputs, months, useManual, periodDisplay, listener);
         runMonthModule(monthFolder, inputs, months, useManual, listener);
 
@@ -90,47 +151,65 @@ public class UnifiedExecutionService {
         return mainOutputFolder;
     }
 
-    private void runRateModule(LocalDateTime now, File rateFolder, List<File> inputs, int months, boolean useManual, String periodDisplay, Listener listener) {
+    private void runRateModule(File rateFolder, List<File> inputs, String periodDisplay,
+                               String cliente, String proyecto, Listener listener) {
         listener.setProgress(0, "Step 1/3 - Rate", "Running Forecast By Rate...");
         listener.log("\n[1/3] Running Forecast By Rate...");
         try {
-            List<String> monthNamesSpa = detectRequestedMonthsSpanish(inputs, months, useManual, listener);
-            if (monthNamesSpa.isEmpty()) {
-                listener.log("  - Rate Warning: No requested Facturacion month sheets found.");
+            ReferenceData referenceData = new ReferenceData();
+            try (InputStream dataStream = RatesFile.open()) {
+                referenceData.load(dataStream);
+                listener.log("  - Rate: reference data from " + RatesFile.describeSource());
+            } catch (Exception e) {
+                listener.log("  ! Rate Error loading " + ReferenceData.RESOURCE_FILE + ": " + e.getMessage());
+                listener.moduleFinished("Rate", false, ReferenceData.RESOURCE_FILE + " could not be read", null);
                 return;
             }
 
+            InputFilesReader filesReader = new InputFilesReader(new InputRowProcessor());
+            for (File f : inputs) {
+                try {
+                    String sheetName = filesReader.processFile(f);
+                    if (sheetName == null) {
+                        listener.log("  - Rate Warning: no sheet after 'Ajustes' in " + f.getName());
+                    } else {
+                        listener.log("  - Rate: read '" + sheetName + "' from " + f.getName());
+                    }
+                } catch (Exception e) {
+                    listener.log("  - Rate Warning: Failed to process " + f.getName() + ": " + e.getMessage());
+                }
+            }
+
+            List<String> sheetNames = filesReader.getSourceSheetNames();
+            if (sheetNames.isEmpty()) {
+                listener.log("  - Rate Warning: no input file has a sheet after 'Ajustes'. Rate report not created.");
+                listener.moduleFinished("Rate", false, "No sheet after Ajustes", null);
+                return;
+            }
+            if (new LinkedHashSet<>(sheetNames).size() > 1) {
+                listener.log("  - Rate Warning: input files use different sheets: " + String.join(", ", new LinkedHashSet<>(sheetNames)));
+            }
+
+            List<InputRowProcessor.RateLine> lines = filesReader.getLines();
+            GroupAssigner assigner = new GroupAssigner(referenceData, listener::chooseGroupIds, listener::log);
+            assigner.assign(lines);
+
+            List<RatesFile.TeamMember> teamChanges = assigner.getTeamChanges();
+            if (!teamChanges.isEmpty()) {
+                try {
+                    File saved = RatesFile.saveTeamMembers(teamChanges);
+                    listener.log("  - Rate: " + teamChanges.size() + " employee(s) added or updated in the Teams sheet of " + saved.getAbsolutePath());
+                } catch (Exception e) {
+                    listener.log("  ! Rate Warning: could not save Teams changes to " + RatesFile.editableFile().getAbsolutePath()
+                            + " (is it open in Excel?): " + e.getMessage() + ". They are used for this run only.");
+                }
+            }
+
             try (Workbook outputWorkbook = new XSSFWorkbook()) {
-                for (String monthSpa : monthNamesSpa) {
-                    ReferenceData referenceData = new ReferenceData();
-                    try (InputStream dataStream = getClass().getClassLoader().getResourceAsStream("Data.xlsx")) {
-                        if (dataStream == null) {
-                            listener.log("  ! Rate Error: Data.xlsx not found inside the JAR. Check build resources.");
-                            return;
-                        }
-                        referenceData.load(dataStream);
-                    } catch (Exception e) {
-                        listener.log("  ! Rate Error loading Data.xlsx: " + e.getMessage());
-                        return;
-                    }
-
-                    GroupAggregator aggregator = new GroupAggregator();
-                    InputRowProcessor rowProcessor = new InputRowProcessor(referenceData);
-                    InputFilesReader filesReader = new InputFilesReader(rowProcessor, aggregator);
-
-                    for (File f : inputs) {
-                        try {
-                            boolean found = filesReader.processFile(f.getAbsolutePath(), monthSpa);
-                            if (!found) {
-                                listener.log("  - Rate Info: Facturacion " + monthSpa + " not found in " + f.getName());
-                            }
-                        } catch (Exception e) {
-                            listener.log("  - Rate Warning: Failed to process " + f.getName() + " for " + monthSpa);
-                        }
-                    }
-
-                    OutputWriter writer = new OutputWriter(referenceData, aggregator);
-                    writer.writeSheet(outputWorkbook, toEnglishMonthName(monthSpa, now), filesReader.getProcessedRows());
+                OutputWriter writer = new OutputWriter(cliente, proyecto);
+                writer.writeSheet(outputWorkbook, sheetNames.get(0), lines);
+                for (BigDecimal rate : writer.getUnmatchedRates()) {
+                    listener.log("  - Rate Warning: rate " + rate.toPlainString() + " has no Group ID (Grupo left empty).");
                 }
 
                 String rateOut = new File(rateFolder, "Rate Forecast " + periodDisplay + ".xlsx").getAbsolutePath();
@@ -138,10 +217,53 @@ public class UnifiedExecutionService {
                     outputWorkbook.write(fos);
                 }
                 listener.log("  > Rate Report created: " + rateOut);
+                checkRateTotal(writer.getTotalAmount(), filesReader.getFileTotals(), listener);
+                listener.moduleFinished("Rate", true,
+                        writer.getRowCount() + " groups · €" + String.format(Locale.US, "%,.2f", writer.getTotalAmount()),
+                        new File(rateOut));
             }
         } catch (Exception e) {
             listener.log("  ! Rate Module Failed: " + e.getMessage());
+            listener.moduleFinished("Rate", false, "Failed: " + e.getMessage(), null);
             e.printStackTrace();
+        }
+    }
+
+    /**
+     * Compares the Rate report total with the "Facturación Cliente" totals written under the Total row of each input
+     * file, and reports the result (per-file differences go to the log).
+     */
+    private void checkRateTotal(double reportTotal, List<InputFilesReader.FileTotal> fileTotals, Listener listener) {
+        final double tolerance = 0.01;
+        double expected = 0;
+        List<String> missing = new ArrayList<>();
+        for (InputFilesReader.FileTotal t : fileTotals) {
+            if (t.expected == null) {
+                missing.add(t.fileName);
+                continue;
+            }
+            expected += t.expected;
+            if (Math.abs(t.computed - t.expected) > tolerance) {
+                listener.log(String.format(Locale.US, "  - Rate Warning: %s: lines add up to €%,.2f but its Facturación Cliente total is €%,.2f (difference €%,.2f)",
+                        t.fileName, t.computed, t.expected, t.computed - t.expected));
+            }
+        }
+
+        if (!missing.isEmpty()) {
+            String message = "Total not checked: no Facturación Cliente total found in " + String.join(", ", missing);
+            listener.log("  - Rate Warning: " + message);
+            listener.moduleCheck("Rate", false, message);
+            return;
+        }
+        if (Math.abs(reportTotal - expected) <= tolerance) {
+            String message = String.format(Locale.US, "Sums are equal: report total = Facturación Cliente of the files (€%,.2f)", expected);
+            listener.log("  > Rate check: " + message);
+            listener.moduleCheck("Rate", true, message);
+        } else {
+            String message = String.format(Locale.US, "Sums differ: report €%,.2f vs Facturación Cliente €%,.2f (difference €%,.2f)",
+                    reportTotal, expected, reportTotal - expected);
+            listener.log("  - Rate Warning: " + message);
+            listener.moduleCheck("Rate", false, message);
         }
     }
 
@@ -152,6 +274,7 @@ public class UnifiedExecutionService {
             List<String> monthNamesSpa = detectRequestedMonthsSpanish(inputs, months, useManual, listener);
             if (monthNamesSpa.isEmpty()) {
                 listener.log("  - ExtCode Warning: No requested Facturacion month sheets found.");
+                listener.moduleFinished("ExtCode", false, "No Facturación sheets found", null);
                 return;
             }
 
@@ -186,12 +309,14 @@ public class UnifiedExecutionService {
             }
 
             // 2) Apply saved Project Client / EXT / Descr, ask for the missing ones and save them.
-            new ExtMappingResolver(settings).resolve(allParsed, extPrompt, listener::log);
+            new ExtMappingResolver(settings).resolve(allParsed, listener::askMissingExt, listener::log);
 
             // 3) Write one sheet per month.
+            int projectCount = 0;
             try (Workbook outputWorkbook = new XSSFWorkbook()) {
                 for (Map.Entry<String, List<ServiceTeam>> e : parsedByMonth.entrySet()) {
                     writer.writeSheet(outputWorkbook, toEnglishMonthName(e.getKey(), LocalDateTime.now()), e.getValue());
+                    projectCount += e.getValue().size();
                 }
 
                 File file = new File(extFolder, "ForeCast IT " + periodDisplay + ".xlsx");
@@ -199,9 +324,12 @@ public class UnifiedExecutionService {
                     outputWorkbook.write(fos);
                 }
                 listener.log("  > ExtCode Report created in: " + extFolder.getAbsolutePath());
+                listener.moduleFinished("ExtCode", true,
+                        projectCount + " project lines · " + monthNamesSpa.size() + " month(s)", file);
             }
         } catch (Exception e) {
             listener.log("  ! ExtCode Module Failed: " + e.getMessage());
+            listener.moduleFinished("ExtCode", false, "Failed: " + e.getMessage(), null);
             e.printStackTrace();
         }
     }
@@ -214,7 +342,6 @@ public class UnifiedExecutionService {
         Map<String, ServiceTeam> byProject = new LinkedHashMap<>();
         Map<String, Set<String>> employeesByProject = new LinkedHashMap<>();
         Map<String, Double> costByProject = new LinkedHashMap<>();
-        Map<String, Boolean> hasCost = new LinkedHashMap<>();
 
         for (ExcelReader.ServiceTeamRaw raw : rawItems) {
             ServiceTeam st = parser.parseOne(raw.getLabel());
@@ -231,7 +358,6 @@ public class UnifiedExecutionService {
             }
             if (raw.getCost() != null) {
                 costByProject.merge(key, raw.getCost(), Double::sum);
-                hasCost.put(key, true);
                 if (byProject.get(key).getStyle() == null) {
                     byProject.get(key).setStyle(raw.getStyle());
                 }
@@ -241,7 +367,8 @@ public class UnifiedExecutionService {
         List<ServiceTeam> result = new ArrayList<>();
         for (Map.Entry<String, ServiceTeam> e : byProject.entrySet()) {
             ServiceTeam st = e.getValue();
-            st.setCost(hasCost.containsKey(e.getKey()) ? String.valueOf(costByProject.get(e.getKey())) : "");
+            Double cost = costByProject.get(e.getKey());
+            st.setCost(cost == null ? "" : String.valueOf(cost));
             st.setFte(employeesByProject.get(e.getKey()).size());
             st.setPractice("APPS");
             result.add(st);
@@ -252,6 +379,7 @@ public class UnifiedExecutionService {
     private void runMonthModule(File monthFolder, List<File> inputs, int months, boolean useManual, Listener listener) {
         listener.setProgress(2, "Step 3/3 - Month", "Running Forecast By Month...");
         listener.log("\n[3/3] Running Forecast By Month...");
+        int processed = 0;
         try {
             for (File f : inputs) {
                 try {
@@ -267,6 +395,7 @@ public class UnifiedExecutionService {
                             currentMonths,
                             listener::log
                     );
+                    processed++;
                 } catch (Exception e) {
                     listener.log("  - Month Warning: Failed to process " + f.getName() + ": " + e.getMessage());
                 }
@@ -274,8 +403,11 @@ public class UnifiedExecutionService {
 
             mergeConsolidatedMonthFiles(monthFolder, listener);
             listener.log("  > Month processing finished.");
+            listener.moduleFinished("Month", processed > 0,
+                    processed + " of " + inputs.size() + " file(s) processed", monthFolder);
         } catch (Exception e) {
             listener.log("  ! Month Module Critical Error: " + e.getMessage());
+            listener.moduleFinished("Month", false, "Failed: " + e.getMessage(), null);
         }
     }
 

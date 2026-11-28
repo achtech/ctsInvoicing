@@ -11,6 +11,10 @@ public class ServiceTeam {
 
     private String projectDescription;
     private String buDescription;
+    /** Project name exactly as parsed from the data; key of the saved EXT mapping. */
+    private String sourceName;
+    private String practice = "APPS";
+    private int fte;
 
     public CellStyle getStyle() {
         return style;
@@ -37,4 +41,13 @@ public class ServiceTeam {
 
     public String getBuDescription() { return buDescription; }
     public void setBuDescription(String buDescription) { this.buDescription = buDescription; }
+
+    public String getSourceName() { return sourceName; }
+    public void setSourceName(String sourceName) { this.sourceName = sourceName; }
+
+    public String getPractice() { return practice; }
+    public void setPractice(String practice) { this.practice = practice; }
+
+    public int getFte() { return fte; }
+    public void setFte(int fte) { this.fte = fte; }
 }

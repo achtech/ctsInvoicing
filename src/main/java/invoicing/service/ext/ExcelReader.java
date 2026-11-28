@@ -4,6 +4,7 @@ import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.CellValue;
+import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
@@ -14,8 +15,10 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 public class ExcelReader {
 
@@ -23,11 +26,22 @@ public class ExcelReader {
         private String label;
         private Double cost;
         private CellStyle style;
+        /** Employees of this service team block: employee number (column A) -> name (column B). */
+        private final Map<String, String> employees;
 
         public ServiceTeamRaw(String label, Double cost, CellStyle style) {
+            this(label, cost, style, new LinkedHashMap<>());
+        }
+
+        public ServiceTeamRaw(String label, Double cost, CellStyle style, Map<String, String> employees) {
             this.label = label;
             this.cost = cost;
             this.style = style;
+            this.employees = employees == null ? new LinkedHashMap<>() : employees;
+        }
+
+        public Map<String, String> getEmployees() {
+            return employees;
         }
 
         public String getLabel() {
@@ -62,19 +76,31 @@ public class ExcelReader {
             String currentLabel = null;
             Double lastCost = null;
             CellStyle lastStyle = null;
+            Map<String, String> employees = new LinkedHashMap<>();
+            DataFormatter formatter = new DataFormatter(Locale.US);
 
             for (int i = 0; i <= sheet.getLastRowNum(); i++) {
                 Row row = sheet.getRow(i);
                 if (row == null) continue;
 
                 Cell b = row.getCell(1);
+                boolean headerRow = false;
                 if (b != null && b.getCellStyle().getFillForegroundColorColor() != null) {
                     if (currentLabel != null) {
-                        result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle));
+                        result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle, employees));
                     }
                     currentLabel = b.getStringCellValue().trim();
                     lastCost = null;
                     lastStyle = null;
+                    employees = new LinkedHashMap<>();
+                    headerRow = true;
+                }
+
+                if (!headerRow && currentLabel != null) {
+                    String employeeNumber = readEmployeeNumber(row.getCell(0), formatter);
+                    if (!employeeNumber.isEmpty() && !employees.containsKey(employeeNumber)) {
+                        employees.put(employeeNumber, formatter.formatCellValue(b).trim());
+                    }
                 }
 
                 Cell h = row.getCell(7);
@@ -96,20 +122,41 @@ public class ExcelReader {
                 }
 
                 if (emptyRow && currentLabel != null) {
-                    result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle));
+                    result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle, employees));
                     currentLabel = null;
                     lastCost = null;
                     lastStyle = null;
+                    employees = new LinkedHashMap<>();
                 }
             }
 
             if (currentLabel != null) {
-                result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle));
+                result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle, employees));
             }
         }
 
         result.removeIf(item -> item.getLabel() == null || item.getLabel().trim().isEmpty());
         return result;
+    }
+
+    /**
+     * Returns the employee number held in the first column, or "" when the row has none
+     * (sub-total rows, labels, blanks...).
+     */
+    private String readEmployeeNumber(Cell cell, DataFormatter formatter) {
+        if (cell == null) {
+            return "";
+        }
+        if (cell.getCellType() == CellType.NUMERIC) {
+            double v = cell.getNumericCellValue();
+            return v > 0 && v == Math.rint(v) ? String.valueOf((long) v) : "";
+        }
+        if (cell.getCellType() == CellType.STRING) {
+            String v = cell.getStringCellValue().trim();
+            if (v.endsWith(".0")) v = v.substring(0, v.length() - 2);
+            return v.matches("\\d{3,}") ? v : "";
+        }
+        return "";
     }
 
     private Sheet findSheet(Workbook wb, String monthSpanish, boolean fallbackAnyFacturacion) {

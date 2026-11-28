@@ -316,16 +316,17 @@ Key logic:
     - EXT code.
     - Description.
     - EUR amounts.
-    - BU information.
+    - Practice (always `APPS`).
+    - FTE (employees of the project).
   - Compute grand totals and derived financial metrics (COGS, G&A, TP).
 
 Key logic:
 
 - `write(List<ServiceTeam> items, File targetFolder)`
   - Creates a workbook with one sheet named `<Month> yyyy`.
-  - Writes header row (Project Client, Project EXT, Descr EXT, Total EUR, BU).
+  - Writes header row (Project Client, Project EXT, Descr EXT, Total EUR, Practice, FTE) with a filter.
   - For each `ServiceTeam`:
-    - Writes project name, ext code, description, cost (as numeric), BU description.
+    - Writes project client, ext code, description, cost (as numeric), practice, FTE.
   - Computes `grandTotal` as sum of all costs.
   - Writes:
     - “Grand Total” row.
@@ -335,6 +336,17 @@ Key logic:
     - Total Cost row (`COGS + G&A + TP`).
   - Auto‑sizes columns.
   - Saves as `ForeCast IT <Month>.xlsx` inside `targetFolder`.
+
+### 6.3.1 Saved EXT mappings and FTE
+
+- `Helper/ExtSettings` stores user settings in `~/.ctsinvoicing/`:
+  - `ext-mappings.csv` (`;` separated): Name in data, Project Client, Project EXT, Descr EXT.
+  - `management.txt`: people excluded from FTE, one per line (default: Achraf Saloumi, Anisse Khaiar, Younes Akhrif).
+- `service/ext/ExtMappingResolver` applies the saved mappings, saves new complete ones automatically
+  and asks (through `ExtMappingPrompt`, a dialog in `view/ExtDialogs`) for projects without a Project EXT.
+- FTE = distinct employee numbers (column A) inside a project block of the Facturación sheet,
+  minus the management list (names matched ignoring case, accents and word order).
+- Both lists can be edited from the dashboard with the **EXT SETTINGS** button.
 
 ### 6.4 `FileChooserService`
 

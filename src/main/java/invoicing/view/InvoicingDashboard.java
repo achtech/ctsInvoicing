@@ -223,6 +223,10 @@ public class InvoicingDashboard extends JFrame {
             actionButtonsPanel.setOpaque(false);
             actionButtonsPanel.add(runBtn);
             actionButtonsPanel.add(openOutputBtn);
+            JButton extSettingsBtn = createStyledButton("EXT SETTINGS");
+            extSettingsBtn.setToolTipText("Saved Project EXT / Descr EXT and the management list excluded from FTE");
+            extSettingsBtn.addActionListener(e -> ExtDialogs.showSettings(this));
+            actionButtonsPanel.add(extSettingsBtn);
             configPanel.add(actionButtonsPanel, gbc);
 
             progressBar.setStringPainted(true);
@@ -388,6 +392,7 @@ public class InvoicingDashboard extends JFrame {
             resetProgress();
 
             UnifiedExecutionService service = new UnifiedExecutionService();
+            service.setExtMappingPrompt(ExtDialogs.prompt(this));
             UnifiedExecutionService.Listener listener = new UnifiedExecutionService.Listener() {
                 @Override
                 public void log(String message) {

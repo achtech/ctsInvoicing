@@ -20,23 +20,38 @@ public class ServiceTeamParser {
 
     public List<ServiceTeam> parse(List<String> rawItems) {
         List<ServiceTeam> list = new ArrayList<>();
-
         for (String b : rawItems) {
-            ServiceTeam st = new ServiceTeam();
-            String t[] = b.split(" > ");
-            String s = t.length>1 ? t[1] : t.length == 1 ? t[0] : "";
-            String bu = extractBU(s);
-            String ext = extractEXT(s);
-            String projectName = extractProjectName(s, bu, ext);
-
-            st.setBu(bu);
-            st.setProjectName(projectName);
-            st.setExtCode(ext);
-            st.setBuDescription(ServiceTeamMaps.BU_DESCRIPTION_MAP.getOrDefault(bu, ""));
-            st.setProjectDescription(referenceData.findProjectDescription(ext));
-            if(!projectName.isEmpty()) list.add(st);
+            ServiceTeam st = parseOne(b);
+            if (st != null) list.add(st);
         }
         return list;
+    }
+
+    /** Parses one service team label, or returns null when no project name can be found. */
+    public ServiceTeam parseOne(String b) {
+        ServiceTeam st = new ServiceTeam();
+        String t[] = b.split(" > ");
+        String s = t.length>1 ? t[1] : t.length == 1 ? t[0] : "";
+        String bu = extractBU(s);
+        String ext = extractEXT(s);
+        String projectName = extractProjectName(s, bu, ext);
+
+        st.setBu(bu);
+        st.setProjectName(projectName);
+        st.setExtCode(ext);
+        st.setBuDescription(ServiceTeamMaps.BU_DESCRIPTION_MAP.getOrDefault(bu, ""));
+        st.setSourceName(projectName);
+        String description = referenceData.findProjectDescription(ext);
+        if ("Pending".equals(ext) || description.isEmpty()) {
+            String[] known = referenceData.findExtByProjectName(projectName);
+            if (known != null && ("Pending".equals(ext) || known[0].equalsIgnoreCase(ext.replace('_', '-')))) {
+                ext = "Pending".equals(ext) ? known[0] : ext;
+                st.setExtCode(ext);
+                description = known[1];
+            }
+        }
+        st.setProjectDescription(description);
+        return projectName.isEmpty() ? null : st;
     }
 
     private String extractBU(String s) {

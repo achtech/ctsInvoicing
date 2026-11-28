@@ -35,6 +35,9 @@ public class ExcelWriter {
         CellStyle bodyStyle = getBodyStyle(workbook);
         CellStyle headerStyle = getHeaderStyle(workbook);
         CellStyle currencyStyle = getCurrencyStyle(workbook);
+        CellStyle totalEurStyle = getBoldCurrencyStyle(workbook);
+        CellStyle practiceStyle = getCenteredStyle(workbook, null);
+        CellStyle fteStyle = getCenteredStyle(workbook, new java.awt.Color(226, 239, 218));
 
         // -----------------------------------------------------
         // HEADER CREATION
@@ -44,7 +47,8 @@ public class ExcelWriter {
         Cell c2 =header.createCell(1);c2.setCellValue("Project EXT");c2.setCellStyle(headerStyle);
         Cell c3 =header.createCell(2);c3.setCellValue("Descr EXT");c3.setCellStyle(headerStyle);
         Cell c4 =header.createCell(3);c4.setCellValue("Total EUR");c4.setCellStyle(headerStyle);
-        Cell c5 =header.createCell(4);c5.setCellValue("BU");c5.setCellStyle(headerStyle);
+        Cell c5 =header.createCell(4);c5.setCellValue("Practice");c5.setCellStyle(headerStyle);
+        Cell c6 =header.createCell(5);c6.setCellValue("FTE");c6.setCellStyle(headerStyle);
 
         // -----------------------------------------------------
         // WRITE ROW DATA
@@ -58,9 +62,14 @@ public class ExcelWriter {
             double costValue = Double.parseDouble(st.getCost().isEmpty() ? "0" : st.getCost());  // convert String → double
             Cell c13 = row.createCell(3);
             c13.setCellValue(Helper.round(costValue));                          // write numeric value (ROUNDED TO 2 DECIMALS)
-            c13.setCellStyle(currencyStyle);
-            Cell c14 = row.createCell(4);c14.setCellValue(st.getBuDescription());c14.setCellStyle(bodyStyle);
+            c13.setCellStyle(totalEurStyle);
+            Cell c14 = row.createCell(4);c14.setCellValue(st.getPractice());c14.setCellStyle(practiceStyle);
+            Cell c15 = row.createCell(5);c15.setCellValue(st.getFte());c15.setCellStyle(fteStyle);
         }
+        if (!items.isEmpty()) {
+            sheet.setAutoFilter(new org.apache.poi.ss.util.CellRangeAddress(0, items.size(), 0, 5));
+        }
+        sheet.createFreezePane(0, 1);
 
         double grandTotalRaw = items.stream()
                 .mapToDouble(item -> Double.parseDouble(item.getCost().isEmpty() ? "0" :item.getCost() ))
@@ -70,7 +79,8 @@ public class ExcelWriter {
         int grandTotalRow = items.size()+1;
         Row footer = sheet.createRow(grandTotalRow);
         Cell c20 = footer.createCell(2);c20.setCellValue("Grand Total");c20.setCellStyle(headerStyle);
-        Cell c21 = footer.createCell(3);c21.setCellValue(grandTotal);c21.setCellStyle(currencyStyle);
+        Cell c21 = footer.createCell(3);c21.setCellValue(grandTotal);c21.setCellStyle(totalEurStyle);
+        Cell c21b = footer.createCell(5);c21b.setCellValue(items.stream().mapToInt(ServiceTeam::getFte).sum());c21b.setCellStyle(fteStyle);
 
         int title2Row = grandTotalRow+3;
         Row title2 = sheet.createRow(title2Row);
@@ -102,6 +112,10 @@ public class ExcelWriter {
 
         for (int i = 0; i < 10; i++) {
             sheet.autoSizeColumn(i);
+            if (i < 6) {
+                // leave room for the filter arrow of the header
+                sheet.setColumnWidth(i, Math.min(255 * 256, sheet.getColumnWidth(i) + 3 * 256));
+            }
         }
     }
 
@@ -118,6 +132,26 @@ public class ExcelWriter {
         currencyStyle.setBorderLeft(BorderStyle.THIN);
         currencyStyle.setBorderRight(BorderStyle.THIN);
         return currencyStyle;
+    }
+
+    private CellStyle getBoldCurrencyStyle(Workbook workbook){
+        CellStyle style = getCurrencyStyle(workbook);
+        Font font = workbook.createFont();
+        font.setBold(true);
+        style.setFont(font);
+        return style;
+    }
+
+    private CellStyle getCenteredStyle(Workbook workbook, java.awt.Color fill){
+        CellStyle style = getBodyStyle(workbook);
+        style.setAlignment(HorizontalAlignment.CENTER);
+        style.setVerticalAlignment(VerticalAlignment.CENTER);
+        if (fill != null && style instanceof org.apache.poi.xssf.usermodel.XSSFCellStyle) {
+            ((org.apache.poi.xssf.usermodel.XSSFCellStyle) style).setFillForegroundColor(
+                    new org.apache.poi.xssf.usermodel.XSSFColor(fill, null));
+            style.setFillPattern(FillPatternType.SOLID_FOREGROUND);
+        }
+        return style;
     }
 
     private CellStyle getHeaderStyle(Workbook workbook){

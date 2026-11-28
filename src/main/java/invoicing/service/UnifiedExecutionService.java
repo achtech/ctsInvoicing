@@ -4,7 +4,10 @@ import invoicing.Helper.GroupAggregator;
 import invoicing.Helper.Helper;
 import invoicing.Helper.ReferenceData;
 import invoicing.entities.ServiceTeam;
+import invoicing.Helper.ExtSettings;
 import invoicing.service.ext.ExcelReader;
+import invoicing.service.ext.ExtMappingPrompt;
+import invoicing.service.ext.ExtMappingResolver;
 import invoicing.service.ext.ServiceTeamParser;
 import invoicing.service.month.ExecuteService;
 import invoicing.service.rate.InputFilesReader;
@@ -46,6 +49,13 @@ public class UnifiedExecutionService {
         void log(String message);
 
         void setProgress(int value, String barLabel, String detail);
+    }
+
+    private ExtMappingPrompt extPrompt;
+
+    /** Dialog used to ask for the Project EXT / Descr EXT of projects that have none saved. */
+    public void setExtMappingPrompt(ExtMappingPrompt extPrompt) {
+        this.extPrompt = extPrompt;
     }
 
     public File runUnified(File targetDir, List<File> inputs, int months, boolean useManual, Listener listener) {
@@ -148,32 +158,40 @@ public class UnifiedExecutionService {
             ExcelReader reader = new ExcelReader();
             ServiceTeamParser parser = new ServiceTeamParser();
             invoicing.service.ext.ExcelWriter writer = new invoicing.service.ext.ExcelWriter();
+            ExtSettings settings = new ExtSettings();
+            Set<String> managementKeys = new java.util.HashSet<>();
+            for (String name : settings.loadManagement()) {
+                managementKeys.add(ExtSettings.personKey(name));
+            }
 
-            try (Workbook outputWorkbook = new XSSFWorkbook()) {
-                for (String monthSpa : monthNamesSpa) {
-                    List<ExcelReader.ServiceTeamRaw> rawItems = new ArrayList<>();
-                    for (File f : inputs) {
-                        try {
-                            List<ExcelReader.ServiceTeamRaw> monthRaw = reader.extractRawServiceTeams(f, monthSpa);
-                            if (monthRaw.isEmpty()) {
-                                listener.log("  - ExtCode Info: Facturacion " + monthSpa + " not found in " + f.getName());
-                            }
-                            rawItems.addAll(monthRaw);
-                        } catch (Exception e) {
-                            listener.log("  - ExtCode Warning: Failed to process " + f.getName() + " for " + monthSpa);
+            // 1) Read every requested month first, so missing EXTs are asked only once per run.
+            Map<String, List<ServiceTeam>> parsedByMonth = new LinkedHashMap<>();
+            List<ServiceTeam> allParsed = new ArrayList<>();
+            for (String monthSpa : monthNamesSpa) {
+                List<ExcelReader.ServiceTeamRaw> rawItems = new ArrayList<>();
+                for (File f : inputs) {
+                    try {
+                        List<ExcelReader.ServiceTeamRaw> monthRaw = reader.extractRawServiceTeams(f, monthSpa);
+                        if (monthRaw.isEmpty()) {
+                            listener.log("  - ExtCode Info: Facturacion " + monthSpa + " not found in " + f.getName());
                         }
+                        rawItems.addAll(monthRaw);
+                    } catch (Exception e) {
+                        listener.log("  - ExtCode Warning: Failed to process " + f.getName() + " for " + monthSpa);
                     }
+                }
+                List<ServiceTeam> parsed = mergeByProject(parser, rawItems, managementKeys);
+                parsedByMonth.put(monthSpa, parsed);
+                allParsed.addAll(parsed);
+            }
 
-                    List<String> labels = new ArrayList<>();
-                    for (ExcelReader.ServiceTeamRaw raw : rawItems) {
-                        labels.add(raw.getLabel());
-                    }
-                    List<ServiceTeam> parsed = parser.parse(labels);
-                    for (int i = 0; i < parsed.size(); i++) {
-                        parsed.get(i).setCost(rawItems.get(i).getCost() == null ? "" : String.valueOf(rawItems.get(i).getCost()));
-                        parsed.get(i).setStyle(rawItems.get(i).getCost() == null ? null : rawItems.get(i).getStyle());
-                    }
-                    writer.writeSheet(outputWorkbook, toEnglishMonthName(monthSpa, LocalDateTime.now()), parsed);
+            // 2) Apply saved Project Client / EXT / Descr, ask for the missing ones and save them.
+            new ExtMappingResolver(settings).resolve(allParsed, extPrompt, listener::log);
+
+            // 3) Write one sheet per month.
+            try (Workbook outputWorkbook = new XSSFWorkbook()) {
+                for (Map.Entry<String, List<ServiceTeam>> e : parsedByMonth.entrySet()) {
+                    writer.writeSheet(outputWorkbook, toEnglishMonthName(e.getKey(), LocalDateTime.now()), e.getValue());
                 }
 
                 File file = new File(extFolder, "ForeCast IT " + periodDisplay + ".xlsx");
@@ -186,6 +204,49 @@ public class UnifiedExecutionService {
             listener.log("  ! ExtCode Module Failed: " + e.getMessage());
             e.printStackTrace();
         }
+    }
+
+    /**
+     * Builds one ServiceTeam per project: costs are summed and FTE counts the distinct employees
+     * (employee number in column A) of the project, management excluded.
+     */
+    private List<ServiceTeam> mergeByProject(ServiceTeamParser parser, List<ExcelReader.ServiceTeamRaw> rawItems, Set<String> managementKeys) {
+        Map<String, ServiceTeam> byProject = new LinkedHashMap<>();
+        Map<String, Set<String>> employeesByProject = new LinkedHashMap<>();
+        Map<String, Double> costByProject = new LinkedHashMap<>();
+        Map<String, Boolean> hasCost = new LinkedHashMap<>();
+
+        for (ExcelReader.ServiceTeamRaw raw : rawItems) {
+            ServiceTeam st = parser.parseOne(raw.getLabel());
+            if (st == null) {
+                continue;
+            }
+            String key = ExtSettings.key(st.getSourceName());
+            byProject.putIfAbsent(key, st);
+            Set<String> employees = employeesByProject.computeIfAbsent(key, k -> new LinkedHashSet<>());
+            for (Map.Entry<String, String> emp : raw.getEmployees().entrySet()) {
+                if (!managementKeys.contains(ExtSettings.personKey(emp.getValue()))) {
+                    employees.add(emp.getKey());
+                }
+            }
+            if (raw.getCost() != null) {
+                costByProject.merge(key, raw.getCost(), Double::sum);
+                hasCost.put(key, true);
+                if (byProject.get(key).getStyle() == null) {
+                    byProject.get(key).setStyle(raw.getStyle());
+                }
+            }
+        }
+
+        List<ServiceTeam> result = new ArrayList<>();
+        for (Map.Entry<String, ServiceTeam> e : byProject.entrySet()) {
+            ServiceTeam st = e.getValue();
+            st.setCost(hasCost.containsKey(e.getKey()) ? String.valueOf(costByProject.get(e.getKey())) : "");
+            st.setFte(employeesByProject.get(e.getKey()).size());
+            st.setPractice("APPS");
+            result.add(st);
+        }
+        return result;
     }
 
     private void runMonthModule(File monthFolder, List<File> inputs, int months, boolean useManual, Listener listener) {

@@ -20,6 +20,7 @@ public class EmployeeProjectReferenceData {
 
     private final Map<String, String> categoryByEmployeeNumber = new HashMap<>();
     private final Map<String, String> descriptionByExtCode = new HashMap<>();
+    private final Map<String, String[]> extAndDescriptionByProject = new HashMap<>();
 
     public static EmployeeProjectReferenceData load() throws IOException {
         EmployeeProjectReferenceData data = new EmployeeProjectReferenceData();
@@ -69,10 +70,14 @@ public class EmployeeProjectReferenceData {
                 continue;
             }
 
+            String projectName = formatter.formatCellValue(row.getCell(0)).trim();
             String extCode = normalizeExtCode(formatter.formatCellValue(row.getCell(1)));
             String description = formatter.formatCellValue(row.getCell(2)).trim();
             if (!extCode.isEmpty() && !description.isEmpty()) {
                 descriptionByExtCode.put(extCode, description);
+            }
+            if (!projectName.isEmpty() && !extCode.isEmpty() && !"PENDING".equals(extCode) && !description.isEmpty()) {
+                extAndDescriptionByProject.put(ExtSettings.key(projectName), new String[]{extCode, description});
             }
         }
     }
@@ -87,6 +92,11 @@ public class EmployeeProjectReferenceData {
 
     public String findProjectDescription(String extCode) {
         return descriptionByExtCode.getOrDefault(normalizeExtCode(extCode), "");
+    }
+
+    /** EXT code and description listed for this project name in the Projects sheet, or null. */
+    public String[] findExtByProjectName(String projectName) {
+        return extAndDescriptionByProject.get(ExtSettings.key(projectName));
     }
 
     private static String normalizeEmployeeNumber(Cell cell, DataFormatter formatter) {

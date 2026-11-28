@@ -494,6 +494,10 @@ public class InvoicingDashboard extends JFrame {
                 openFile(this, rates);
             });
             right.add(openRates);
+            JButton extSettings = linkButton("EXT settings");
+            extSettings.setToolTipText("Saved Project EXT / Descr EXT and the management list excluded from FTE");
+            extSettings.addActionListener(e -> ExtDialogs.showSettings(this));
+            right.add(extSettings);
             header.add(right, BorderLayout.EAST);
             return header;
         }
@@ -1008,6 +1012,11 @@ public class InvoicingDashboard extends JFrame {
                 @Override
                 public java.util.Map<String, String> chooseGroupIds(List<GroupAssigner.GroupQuestion> questions) {
                     return askGroupIds(questions);
+                }
+
+                @Override
+                public boolean askMissingExt(List<invoicing.Helper.ExtSettings.ExtMapping> missing) {
+                    return ExtDialogs.prompt(DashboardPanel.this).askMissing(missing);
                 }
 
                 @Override

@@ -354,6 +354,8 @@ public class Helper {
         result = result.contains(" - Operativa") ? result.replace(" - Operativa","") : result.contains(" (Ajuste)") ? result.replace(" (Ajuste)","") : result;
         result = result.contains(" - Operative") ? result.replace(" - Operative","") : result.contains(" (Ajuste)") ? result.replace(" (Ajuste)","") : result;
         result = result.contains("Tarifa ") ? result.replace("Tarifa ","") : result;
+        result = result.contains(" (Variable amount automation management) ") ? result.replace(" (Variable amount automation management) ","") : result;
+        result = result.contains("- Variable amount automation management") ? result.replace("- Variable amount automation management","") : result;
         try {
             return Double.parseDouble(result);
         } catch (NumberFormatException e) {

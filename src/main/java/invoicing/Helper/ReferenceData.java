@@ -1,110 +1,166 @@
 package invoicing.Helper;
-// ReferenceData.java
-import java.io.FileInputStream;
-import java.io.IOException;
-import java.io.InputStream;
-import java.math.BigDecimal;
-import java.math.RoundingMode;
-import java.util.HashMap;
-import java.util.Map;
+
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
-public class ReferenceData {
-    private Map<String, BigDecimal> groupToRate = new HashMap<>();
-    private Map<BigDecimal, String> rateToGroup = new HashMap<>();
+import java.io.IOException;
+import java.io.InputStream;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.text.Normalizer;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.TreeSet;
 
-    public void load(String path) throws IOException {
-        try (FileInputStream fis = new FileInputStream(path)) {
-            load(fis);
-        }
-    }
+/**
+ * Reference data from Rates.xlsx:
+ * - Rate sheet: A = Group ID, B = rate.
+ * - Teams sheet: A = Employee ID, B = full name, C = Group ID.
+ */
+public class ReferenceData {
+    /** Reference workbook with the Rate, Teams and Projects sheets. */
+    public static final String RESOURCE_FILE = RatesFile.NAME;
+    private static final String RATE_SHEET_NAME = "Rate";
+
+    private final Map<String, BigDecimal> groupToRate = new LinkedHashMap<>();
+    private final Map<BigDecimal, List<String>> groupsByRate = new HashMap<>();
+    private final Map<String, String> groupByEmployee = new HashMap<>();
+    private final Map<String, String> nameByEmployee = new HashMap<>();
 
     public void load(InputStream is) throws IOException {
         try (Workbook wb = new XSSFWorkbook(is)) {
-            Sheet sheet = wb.getSheetAt(0);
+            Sheet sheet = wb.getSheet(RATE_SHEET_NAME);
+            if (sheet == null) {
+                throw new IOException("Sheet '" + RATE_SHEET_NAME + "' not found in " + RESOURCE_FILE);
+            }
             for (Row row : sheet) {
                 if (row.getRowNum() == 0) continue; // Skip header
-                String groupId = getStringCellValue(row.getCell(0)); // Column A
-                BigDecimal rate = getBigDecimalFromCell(row.getCell(2));    // Column C (FY26)
-                if (groupId != null && rate!=null && rate.compareTo(BigDecimal.ZERO) > 0) {
+                String groupId = normalizeGroupId(getStringCellValue(row.getCell(0))); // Column A: Group ID
+                BigDecimal rate = getBigDecimalFromCell(row.getCell(1));    // Column B: Rate
+                if (!groupId.isEmpty() && rate != null && rate.compareTo(BigDecimal.ZERO) > 0) {
                     BigDecimal normalizedRate = normalizeRate(rate);
                     groupToRate.put(groupId, normalizedRate);
-                    rateToGroup.put(normalizedRate, groupId);
+                    List<String> groups = groupsByRate.computeIfAbsent(normalizedRate, r -> new ArrayList<>());
+                    if (!groups.contains(groupId)) {
+                        groups.add(groupId);
+                    }
                 }
             }
+            loadTeams(wb.getSheet(RatesFile.TEAMS_SHEET));
         }
+    }
+
+    private void loadTeams(Sheet sheet) {
+        if (sheet == null) {
+            return;
+        }
+        DataFormatter formatter = new DataFormatter(Locale.US);
+        for (Row row : sheet) {
+            if (row.getRowNum() == 0) continue; // Skip header
+            Cell idCell = row.getCell(0);
+            String employee = idCell != null && idCell.getCellType() == CellType.NUMERIC
+                    ? String.valueOf((long) idCell.getNumericCellValue())
+                    : normalizeEmployeeNumber(formatter.formatCellValue(idCell));
+            String name = formatter.formatCellValue(row.getCell(1)).trim();
+            String group = normalizeGroupId(formatter.formatCellValue(row.getCell(2)));
+            if (!employee.isEmpty() && !group.isEmpty()) {
+                groupByEmployee.put(employee, group);
+                nameByEmployee.put(employee, name);
+            }
+        }
+    }
+
+    public BigDecimal getRateByGroup(String group) {
+        return groupToRate.get(normalizeGroupId(group));
+    }
+
+    /** Groups whose rate in the Rate sheet is exactly this rate (2 decimals); empty if none. */
+    public List<String> getGroupsByRate(BigDecimal rate) {
+        if (rate == null) {
+            return Collections.emptyList();
+        }
+        return new ArrayList<>(groupsByRate.getOrDefault(normalizeRate(rate), Collections.emptyList()));
+    }
+
+    /** All Group IDs of the Rate sheet, sorted. */
+    public List<String> getAllGroups() {
+        return new ArrayList<>(new TreeSet<>(groupToRate.keySet()));
+    }
+
+    /** Group of this employee in the Teams sheet, or null when the employee is not listed. */
+    public String getGroupByEmployee(String employeeNumber) {
+        return groupByEmployee.get(normalizeEmployeeNumber(employeeNumber));
+    }
+
+    /** Employee number → full name from the Teams sheet. */
+    public Map<String, String> getEmployeeNames() {
+        return new HashMap<>(nameByEmployee);
+    }
+
+    /** Adds (or replaces) an employee in memory, e.g. after the user chose its group. */
+    public void putTeamMember(String employeeNumber, String fullName, String groupId) {
+        String employee = normalizeEmployeeNumber(employeeNumber);
+        groupByEmployee.put(employee, normalizeGroupId(groupId));
+        nameByEmployee.put(employee, fullName == null ? "" : fullName.trim());
+    }
+
+    /** Removes all whitespace so "APP-BI - 10" and "APP-BI-10" are the same group. */
+    public static String normalizeGroupId(String groupId) {
+        return groupId == null ? "" : groupId.replaceAll("\\s+", "");
+    }
+
+    /** "276878.0" and " 276878 " both become "276878". */
+    public static String normalizeEmployeeNumber(String value) {
+        if (value == null) {
+            return "";
+        }
+        String v = value.trim();
+        return v.endsWith(".0") ? v.substring(0, v.length() - 2) : v;
+    }
+
+    /** Lower case, no accents, single spaces: used to compare employee names. */
+    public static String normalizeName(String value) {
+        if (value == null) {
+            return "";
+        }
+        return Normalizer.normalize(value, Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "")
+                .replaceAll("\\s+", " ")
+                .trim()
+                .toLowerCase(Locale.ROOT);
+    }
+
+    private static BigDecimal normalizeRate(BigDecimal rate) {
+        return rate.setScale(2, RoundingMode.HALF_UP);
     }
 
     private static BigDecimal getBigDecimalFromCell(Cell cell) {
         if (cell == null || cell.getCellType() == CellType.BLANK) {
             return null;
         }
-
-        // If the cell contains a formula, we evaluate the result type
         CellType type = (cell.getCellType() == CellType.FORMULA)
                 ? cell.getCachedFormulaResultType()
                 : cell.getCellType();
-
         if (type == CellType.NUMERIC) {
-            // Convert double to String first to maintain precision in BigDecimal
             return new BigDecimal(String.valueOf(cell.getNumericCellValue()));
         } else if (type == CellType.STRING) {
             try {
-                return new BigDecimal(cell.getStringCellValue().trim());
+                return new BigDecimal(cell.getStringCellValue().trim().replace(',', '.'));
             } catch (NumberFormatException e) {
-                // Handle cases where the string isn't a valid number
                 return null;
             }
         }
-
         return null;
-    }
-
-
-    public BigDecimal getRateByGroup(String group) {
-        return groupToRate.get(group);
-    }
-
-    /**
-     * Finds a GroupId by matching the rate approximately (within a small tolerance).
-     * Returns null if no match is found.
-     */
-    public String getGroupByApproximateRate(BigDecimal rate) {
-        double tolerance = 0.5; // Allow small differences
-        double rateFromInvoice = rate.doubleValue();
-        // Try exact match first
-        BigDecimal normalizedRate = normalizeRate(rate);
-        if (rateToGroup.containsKey(normalizedRate)) {
-            return rateToGroup.get(normalizedRate);
-        }
-        
-        // Find closest match within tolerance
-        String bestMatch = null;
-        double smallestDiff = tolerance;
-        
-        for (Map.Entry<String, BigDecimal> entry : groupToRate.entrySet()) {
-            double diff = Math.abs(entry.getValue().doubleValue() - rateFromInvoice);
-            if (diff < smallestDiff) {
-                smallestDiff = diff;
-                bestMatch = entry.getKey();
-            }
-        }
-        
-        return bestMatch;
-    }
-    
-    public BigDecimal getCorrectRateByApproximate(BigDecimal rate) {
-        String groupId = getGroupByApproximateRate(rate);
-        return groupId != null ? groupToRate.get(groupId) : null;
-    }
-
-    private static BigDecimal normalizeRate(BigDecimal rate) {
-        return rate.setScale(2, RoundingMode.HALF_UP);
     }
 
     private static String getStringCellValue(Cell cell) {
@@ -115,13 +171,5 @@ public class ReferenceData {
             return String.valueOf((int) cell.getNumericCellValue());
         }
         return null;
-    }
-
-    private static double getDoubleCellValue(Cell cell) {
-        if (cell == null) return 0.0;
-        if (cell.getCellType() == CellType.NUMERIC) {
-            return cell.getNumericCellValue();
-        }
-        return 0.0;
     }
 }

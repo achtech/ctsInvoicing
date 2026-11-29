@@ -1,0 +1,54 @@
+name: Windows installer
+
+# Builds the "Italy Invoice" setup file. Download it from the run's Artifacts section.
+# Every push to main also publishes it as a GitHub Release; the newest one is always at
+# https://github.com/achtech/ctsInvoicing/releases/latest/download/Italy-Invoice-Setup.exe
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    # windows-2022 comes with WiX Toolset 3, which jpackage needs to build the setup .exe.
+    runs-on: windows-2022
+    permissions:
+      contents: write   # to publish the release on pushes to main
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build the installer
+        shell: bash
+        # The run number goes into the version so each new setup upgrades the installed app.
+        run: mvn -B clean package -Pinstaller "-Dinstaller.version=1.0.${{ github.run_number }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Italy-Invoice-installer
+          path: target/installer/*.exe
+          if-no-files-found: error
+
+      - name: Publish the release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="1.0.${{ github.run_number }}"
+          # A fixed file name keeps the "latest" download link the same for every version.
+          cp target/installer/*.exe Italy-Invoice-Setup.exe
+          gh release create "v$version" Italy-Invoice-Setup.exe \
+            --target "${{ github.sha }}" \
+            --title "Italy Invoice $version" \
+            --notes "Download **Italy-Invoice-Setup.exe** below and run it. See [INSTALL.md](https://github.com/${{ github.repository }}/blob/main/INSTALL.md) for the steps." \
+            --latest

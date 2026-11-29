@@ -82,4 +82,102 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <!--
+            Windows installer "Italy Invoice" (Start menu entry, desktop shortcut, Java bundled).
+            On Windows with JDK 17+ and WiX Toolset 3 installed:  mvn clean package -Pinstaller
+            The setup file is written to target/installer/. See INSTALL.md.
+        -->
+        <profile>
+            <id>installer</id>
+            <properties>
+                <installer.name>Italy Invoice</installer.name>
+                <!-- Numbers only; raise it so a new setup upgrades the installed app (the build in GitHub Actions does). -->
+                <installer.version>1.0.0</installer.version>
+                <installer.type>exe</installer.type>
+            </properties>
+            <build>
+                <plugins>
+                    <!-- jpackage copies its whole input folder, so give it a folder with only the executable JAR. -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-resources-plugin</artifactId>
+                        <version>3.3.1</version>
+                        <executions>
+                            <execution>
+                                <id>installer-input</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>copy-resources</goal>
+                                </goals>
+                                <configuration>
+                                    <outputDirectory>${project.build.directory}/installer-input</outputDirectory>
+                                    <resources>
+                                        <resource>
+                                            <directory>${project.build.directory}</directory>
+                                            <includes>
+                                                <include>${project.build.finalName}.jar</include>
+                                            </includes>
+                                            <filtering>false</filtering>
+                                        </resource>
+                                    </resources>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>exec-maven-plugin</artifactId>
+                        <version>3.5.0</version>
+                        <executions>
+                            <execution>
+                                <id>jpackage</id>
+                                <phase>package</phase>
+                                <goals>
+                                    <goal>exec</goal>
+                                </goals>
+                                <configuration>
+                                    <executable>jpackage</executable>
+                                    <arguments>
+                                        <argument>--type</argument>
+                                        <argument>${installer.type}</argument>
+                                        <argument>--name</argument>
+                                        <argument>${installer.name}</argument>
+                                        <argument>--app-version</argument>
+                                        <argument>${installer.version}</argument>
+                                        <argument>--vendor</argument>
+                                        <argument>CTS</argument>
+                                        <argument>--description</argument>
+                                        <argument>CTS invoicing tool</argument>
+                                        <argument>--input</argument>
+                                        <argument>${project.build.directory}/installer-input</argument>
+                                        <argument>--main-jar</argument>
+                                        <argument>${project.build.finalName}.jar</argument>
+                                        <argument>--main-class</argument>
+                                        <argument>invoicing.Main</argument>
+                                        <argument>--icon</argument>
+                                        <argument>${project.basedir}/packaging/italy-invoice.ico</argument>
+                                        <argument>--dest</argument>
+                                        <argument>${project.build.directory}/installer</argument>
+                                        <!-- Installs for the current user only, so no administrator rights are needed. -->
+                                        <argument>--win-per-user-install</argument>
+                                        <argument>--win-dir-chooser</argument>
+                                        <argument>--win-menu</argument>
+                                        <argument>--win-menu-group</argument>
+                                        <argument>${installer.name}</argument>
+                                        <argument>--win-shortcut</argument>
+                                        <argument>--win-shortcut-prompt</argument>
+                                        <!-- Keep this id: it lets a newer setup replace the installed version. -->
+                                        <argument>--win-upgrade-uuid</argument>
+                                        <argument>c2da0f35-3269-462b-9ca3-e9bae11c2f74</argument>
+                                    </arguments>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
 </project>

@@ -24,6 +24,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.prefs.Preferences;
 import java.util.regex.Pattern;
 
 /**
@@ -33,9 +34,10 @@ import java.util.regex.Pattern;
  * (the settings edited from the dashboard). The file is committed in the repository, so everyone who
  * pulls it gets the same settings.
  * <p>
- * The editable copy is src/main/resources/Settings.xlsx when the app runs from the project folder,
- * otherwise Settings.xlsx in the working directory (created from the copy bundled in the JAR on the first save).
- * When no editable copy exists, the bundled copy is read.
+ * The editable copy is, in this order: Settings.xlsx in the settings folder chosen in the app (the installed
+ * app asks for it on first start, typically a synced folder such as OneDrive), src/main/resources/Settings.xlsx
+ * when the app runs from the project folder, otherwise Settings.xlsx in the working directory (created from the
+ * copy bundled in the JAR on the first save). When no editable copy exists, the bundled copy is read.
  */
 public final class SettingsFile {
     public static final String NAME = "Settings.xlsx";
@@ -72,8 +74,54 @@ public final class SettingsFile {
         }
     }
 
+    private static final String FOLDER_KEY = "settingsFolder";
+    private static final Preferences PREFS = Preferences.userNodeForPackage(SettingsFile.class);
+
+    /** True when the app runs from the Windows installer (jpackage sets this property in its launcher). */
+    public static boolean isInstalledApp() {
+        return System.getProperty("jpackage.app-path") != null;
+    }
+
+    /** The settings folder chosen in the app, or null when none was chosen. */
+    public static File configuredFolder() {
+        String path = PREFS.get(FOLDER_KEY, "");
+        return path.isBlank() ? null : new File(path);
+    }
+
+    /** A suggested settings folder: Documents\Italy Invoice in the user's home folder. */
+    public static File defaultFolder() {
+        File home = new File(System.getProperty("user.home", "."));
+        File documents = new File(home, "Documents");
+        return new File(documents.isDirectory() ? documents : home, "Italy Invoice");
+    }
+
+    /**
+     * Uses Settings.xlsx in this folder from now on. When the folder has no Settings.xlsx yet, the current
+     * settings (or the copy bundled in the application) are copied there first.
+     *
+     * @return the Settings.xlsx in the folder
+     */
+    public static synchronized File useFolder(File folder) throws IOException {
+        File target = new File(folder, NAME);
+        if (!target.isFile()) {
+            Files.createDirectories(folder.toPath());
+            Files.write(target.toPath(), readBytes());
+        }
+        PREFS.put(FOLDER_KEY, folder.getAbsolutePath());
+        try {
+            PREFS.flush();
+        } catch (java.util.prefs.BackingStoreException e) {
+            throw new IOException("Unable to remember the settings folder: " + e.getMessage(), e);
+        }
+        return target;
+    }
+
     /** The editable Settings.xlsx (it may not exist yet). */
     public static File editableFile() {
+        File folder = configuredFolder();
+        if (folder != null) {
+            return new File(folder, NAME).getAbsoluteFile();
+        }
         File projectCopy = new File(resourcesFolder(), NAME);
         if (projectCopy.isFile()) {
             return projectCopy;
@@ -135,6 +183,7 @@ public final class SettingsFile {
         try (Workbook wb = new XSSFWorkbook(new ByteArrayInputStream(content))) {
             change.apply(wb);
             File parent = target.getAbsoluteFile().getParentFile();
+            Files.createDirectories(parent.toPath());
             File temp = File.createTempFile("Settings", ".xlsx", parent);
             try {
                 try (FileOutputStream out = new FileOutputStream(temp)) {

@@ -27,8 +27,11 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.text.Normalizer;
 import java.time.Month;
 import java.time.LocalDateTime;
@@ -123,17 +126,15 @@ public class UnifiedExecutionService {
         LocalDateTime now = LocalDateTime.now();
         List<String> monthNamesSpa = detectRequestedMonthsSpanish(inputs, months, useManual, listener);
         String currentMonthStr = buildPeriodToken(monthNamesSpa, now.getYear());
-        String periodDisplay = buildPeriodDisplay(monthNamesSpa, now.getYear());
         String runStamp = now.format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"));
+        String firstMonth = buildFirstMonthLabel(monthNamesSpa, now);
 
         File mainOutputFolder = new File(targetDir, "forecast_italy_" + currentMonthStr + "_" + runStamp);
         mainOutputFolder.mkdirs();
 
-        File rateFolder = new File(mainOutputFolder, "forecast_it_rate_" + currentMonthStr);
-        File extFolder = new File(mainOutputFolder, "forecast_EXT_" + currentMonthStr);
+        // The Rate, EXT and ITALY reports go straight into the main output folder;
+        // the per-project Month files stay in their own subfolder.
         File monthFolder = new File(mainOutputFolder, "forecast_month_" + currentMonthStr);
-        rateFolder.mkdirs();
-        extFolder.mkdirs();
         monthFolder.mkdirs();
 
         listener.log("=== STARTING UNIFIED EXECUTION ===");
@@ -141,9 +142,12 @@ public class UnifiedExecutionService {
         listener.log("Months mode   : " + (useManual ? "MANUAL (" + months + " months)" : "AUTO-DETECT from Facturacion sheets"));
         listener.log("Detected months: " + (monthNamesSpa.isEmpty() ? "(none)" : String.join(", ", monthNamesSpa)));
 
-        runRateModule(rateFolder, inputs, periodDisplay, cliente, proyecto, listener);
-        runExtModule(extFolder, inputs, months, useManual, periodDisplay, listener);
-        runMonthModule(monthFolder, inputs, months, useManual, listener);
+        runRateModule(new File(mainOutputFolder, "Rate Forecast " + firstMonth + ".xlsx"),
+                inputs, cliente, proyecto, listener);
+        runExtModule(new File(mainOutputFolder, "EXT Forecast " + firstMonth + ".xlsx"),
+                inputs, months, useManual, listener);
+        runMonthModule(monthFolder, new File(mainOutputFolder, "ITALY Forecast " + firstMonth + ".xlsx"),
+                inputs, months, useManual, listener);
 
         listener.setProgress(3, "Completed", "All modules finished successfully.");
         listener.log("\n=== EXECUTION COMPLETED ===");
@@ -151,7 +155,7 @@ public class UnifiedExecutionService {
         return mainOutputFolder;
     }
 
-    private void runRateModule(File rateFolder, List<File> inputs, String periodDisplay,
+    private void runRateModule(File rateFile, List<File> inputs,
                                String cliente, String proyecto, Listener listener) {
         listener.setProgress(0, "Step 1/3 - Rate", "Running Forecast By Rate...");
         listener.log("\n[1/3] Running Forecast By Rate...");
@@ -212,7 +216,7 @@ public class UnifiedExecutionService {
                     listener.log("  - Rate Warning: rate " + rate.toPlainString() + " has no Group ID (Grupo left empty).");
                 }
 
-                String rateOut = new File(rateFolder, "Rate Forecast " + periodDisplay + ".xlsx").getAbsolutePath();
+                String rateOut = rateFile.getAbsolutePath();
                 try (FileOutputStream fos = new FileOutputStream(rateOut)) {
                     outputWorkbook.write(fos);
                 }
@@ -267,7 +271,7 @@ public class UnifiedExecutionService {
         }
     }
 
-    private void runExtModule(File extFolder, List<File> inputs, int months, boolean useManual, String periodDisplay, Listener listener) {
+    private void runExtModule(File file, List<File> inputs, int months, boolean useManual, Listener listener) {
         listener.setProgress(1, "Step 2/3 - ExtCode", "Running Forecast By ExtCode...");
         listener.log("\n[2/3] Running Forecast By ExtCode...");
         try {
@@ -319,11 +323,10 @@ public class UnifiedExecutionService {
                     projectCount += e.getValue().size();
                 }
 
-                File file = new File(extFolder, "ForeCast IT " + periodDisplay + ".xlsx");
                 try (FileOutputStream fos = new FileOutputStream(file)) {
                     outputWorkbook.write(fos);
                 }
-                listener.log("  > ExtCode Report created in: " + extFolder.getAbsolutePath());
+                listener.log("  > ExtCode Report created: " + file.getAbsolutePath());
                 listener.moduleFinished("ExtCode", true,
                         projectCount + " project lines · " + monthNamesSpa.size() + " month(s)", file);
             }
@@ -376,7 +379,7 @@ public class UnifiedExecutionService {
         return result;
     }
 
-    private void runMonthModule(File monthFolder, List<File> inputs, int months, boolean useManual, Listener listener) {
+    private void runMonthModule(File monthFolder, File italyFile, List<File> inputs, int months, boolean useManual, Listener listener) {
         listener.setProgress(2, "Step 3/3 - Month", "Running Forecast By Month...");
         listener.log("\n[3/3] Running Forecast By Month...");
         int processed = 0;
@@ -401,33 +404,45 @@ public class UnifiedExecutionService {
                 }
             }
 
-            mergeConsolidatedMonthFiles(monthFolder, listener);
+            boolean italyCreated = mergeConsolidatedMonthFiles(monthFolder, italyFile, listener);
             listener.log("  > Month processing finished.");
             listener.moduleFinished("Month", processed > 0,
-                    processed + " of " + inputs.size() + " file(s) processed", monthFolder);
+                    processed + " of " + inputs.size() + " file(s) processed", italyCreated ? italyFile : monthFolder);
         } catch (Exception e) {
             listener.log("  ! Month Module Critical Error: " + e.getMessage());
             listener.moduleFinished("Month", false, "Failed: " + e.getMessage(), null);
         }
     }
 
-    private void mergeConsolidatedMonthFiles(File monthFolder, Listener listener) {
+    /**
+     * Builds the ITALY report (all projects) from the consolidated Month files and writes it to {@code mergedFile},
+     * replacing any file with that name. With a single consolidated file, that file is moved there as is.
+     *
+     * @return true when the ITALY report was written
+     */
+    private boolean mergeConsolidatedMonthFiles(File monthFolder, File mergedFile, Listener listener) {
         File[] consolidatedFiles = monthFolder.listFiles((dir, name) ->
                 name != null
                         && name.startsWith("Consolidated_Month_Forecast_")
                         && name.toLowerCase().endsWith(".xlsx")
                         && !name.contains("_ALL_PROJECTS"));
 
-        if (consolidatedFiles == null || consolidatedFiles.length <= 1) {
-            return;
+        if (consolidatedFiles == null || consolidatedFiles.length == 0) {
+            return false;
+        }
+        if (consolidatedFiles.length == 1) {
+            try {
+                Files.move(consolidatedFiles[0].toPath(), mergedFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                listener.log("  > Month ITALY report created: " + mergedFile.getAbsolutePath());
+                return true;
+            } catch (IOException e) {
+                listener.log("  ! Month ITALY report failed: could not move " + consolidatedFiles[0].getName()
+                        + " to " + mergedFile.getAbsolutePath() + ": " + e.getMessage());
+                return false;
+            }
         }
 
         Arrays.sort(consolidatedFiles, Comparator.comparing(File::getName));
-        String monthFolderName = monthFolder.getName();
-        String periodToken = monthFolderName.startsWith("forecast_month_")
-                ? monthFolderName.substring("forecast_month_".length())
-                : "period";
-        File mergedFile = new File(monthFolder, "Consolidated_Month_Forecast_ALL_PROJECTS_" + periodToken + ".xlsx");
 
         try (Workbook mergedWorkbook = new XSSFWorkbook()) {
             CellStyle headerStyle = Helper.getHeaderStyle(mergedWorkbook);
@@ -660,9 +675,11 @@ public class UnifiedExecutionService {
                 }
             }
 
-            listener.log("  > Month consolidated merge created: " + mergedFile.getAbsolutePath());
+            listener.log("  > Month ITALY report created: " + mergedFile.getAbsolutePath());
+            return true;
         } catch (Exception e) {
             listener.log("  ! Month Merge Failed: " + e.getMessage());
+            return false;
         }
     }
 
@@ -1034,19 +1051,23 @@ public class UnifiedExecutionService {
         return joinedMonths + "_" + year;
     }
 
-    private String buildPeriodDisplay(List<String> monthNamesSpa, int year) {
-        if (monthNamesSpa == null || monthNamesSpa.isEmpty()) {
-            return LocalDateTime.now().format(DateTimeFormatter.ofPattern("MMMM yyyy"));
+    /**
+     * "January 2027": the first month covered by the data, with its year. Sheet names carry no year, so the year
+     * is the one that puts the month closest to today (in November 2026, January is January 2027).
+     */
+    private String buildFirstMonthLabel(List<String> monthNamesSpa, LocalDateTime now) {
+        int monthNum = monthNamesSpa == null || monthNamesSpa.isEmpty() ? -1 : monthNumber(monthNamesSpa.get(0));
+        if (monthNum < 1 || monthNum > 12) {
+            return now.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US));
         }
-        List<String> englishMonths = new ArrayList<>();
-        for (String monthSpa : monthNamesSpa) {
-            int monthNum = monthNumber(monthSpa);
-            if (monthNum >= 1 && monthNum <= 12) {
-                englishMonths.add(Month.of(monthNum).getDisplayName(java.time.format.TextStyle.FULL, Locale.US));
-            } else {
-                englishMonths.add(monthSpa);
+        int current = now.getYear() * 12 + now.getMonthValue() - 1;
+        int bestYear = now.getYear();
+        for (int year = now.getYear() - 1; year <= now.getYear() + 1; year++) {
+            int candidate = year * 12 + monthNum - 1;
+            if (Math.abs(candidate - current) < Math.abs(bestYear * 12 + monthNum - 1 - current)) {
+                bestYear = year;
             }
         }
-        return String.join("-", englishMonths) + " " + year;
+        return Month.of(monthNum).getDisplayName(java.time.format.TextStyle.FULL, Locale.US) + " " + bestYear;
     }
 }

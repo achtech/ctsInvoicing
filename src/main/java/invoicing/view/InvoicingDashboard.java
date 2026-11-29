@@ -494,8 +494,8 @@ public class InvoicingDashboard extends JFrame {
                 openFile(this, rates);
             });
             right.add(openRates);
-            JButton extSettings = linkButton("EXT settings");
-            extSettings.setToolTipText("Saved Project EXT / Descr EXT and the management list excluded from FTE");
+            JButton extSettings = linkButton("Settings");
+            extSettings.setToolTipText("Saved Project EXT / Descr EXT, the management list excluded from FTE, and the bank holidays");
             extSettings.addActionListener(e -> ExtDialogs.showSettings(this));
             right.add(extSettings);
             header.add(right, BorderLayout.EAST);

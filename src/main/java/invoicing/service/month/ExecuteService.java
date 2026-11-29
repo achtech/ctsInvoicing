@@ -1,5 +1,6 @@
 package invoicing.service.month;
 
+import invoicing.Helper.BankHolidays;
 import invoicing.Helper.Helper;
 import invoicing.service.month.impl.DefaultDateProvider;
 import invoicing.service.month.impl.DefaultExcelFileNameGenerator;
@@ -150,6 +151,11 @@ public class ExecuteService {
                 return;
             }
 
+            // "January 2027": the first month of the data, named like the Rate, EXT and ITALY reports.
+            int firstMonthNumber = getMonthNumber(availableMonths.get(0).monthNameSpa, currentDate.getMonthValue());
+            String firstMonthLabel = availableMonths.get(0).monthNameEng + " "
+                    + BankHolidays.yearClosestToToday(firstMonthNumber);
+
             for (String serviceTeam : serviceTeamNames) {
                 List<String> monthNames = new ArrayList<>();
                 for (MonthSpec month : availableMonths) {
@@ -169,10 +175,7 @@ public class ExecuteService {
                         );
                     }
 
-                    List<String> spanishMonths = availableMonths.stream()
-                            .map(m -> m.monthNameSpa)
-                            .collect(java.util.stream.Collectors.toList());
-                    String outputFileName = fileNameGenerator.generateOutputFileName(spanishMonths, serviceTeam, outputDirectory);
+                    String outputFileName = fileNameGenerator.generateProjectFileName(serviceTeam, firstMonthLabel, outputDirectory);
                     Helper.writeWorkbook(outputWorkbook, outputFileName);
                 }
             }

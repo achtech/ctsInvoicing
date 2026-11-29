@@ -1,5 +1,6 @@
 package invoicing.service.month.impl;
 
+import invoicing.Helper.BankHolidays;
 import invoicing.Helper.EmployeeProjectReferenceData;
 import invoicing.Helper.Helper;
 import invoicing.service.month.ExcelWriter;
@@ -15,17 +16,41 @@ import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.math.BigDecimal;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 public class DefaultExcelWriter implements ExcelWriter {
     private final EmployeeProjectReferenceData referenceData;
+    private final BankHolidays bankHolidays;
 
     public DefaultExcelWriter() throws Exception {
         referenceData = EmployeeProjectReferenceData.load();
+        bankHolidays = new BankHolidays();
+    }
+
+    /** Days of the sheet's month that are bank holidays (see Settings), for the year closest to today. */
+    private Set<Integer> holidayDays(String englishSheetName) {
+        int month = Helper.getMonthFromSheetName(englishSheetName);
+        return bankHolidays.daysOff(YearMonth.of(BankHolidays.yearClosestToToday(month), month));
+    }
+
+    /** Puts a blue "F" in every bank holiday cell of a person's row. */
+    private void markHolidays(Row row, Set<Integer> holidayDays, int firstDayCol, int nbrDays, CellStyle freedayStyle) {
+        for (int day : holidayDays) {
+            if (day < 1 || day > nbrDays) {
+                continue;
+            }
+            int col = firstDayCol + day - 1;
+            Cell cell = row.getCell(col) != null ? row.getCell(col) : row.createCell(col);
+            cell.setBlank();
+            cell.setCellValue("F");
+            cell.setCellStyle(freedayStyle);
+        }
     }
 
     @Override
@@ -99,6 +124,7 @@ public class DefaultExcelWriter implements ExcelWriter {
         CellStyle footerCurrencyStyle = Helper.getFooterCurrencyStyle(outputWorkbook);
 
         configureConsolidatedSheetLayout(outputSheet, nbrDaysInThisMonth);
+        Set<Integer> holidays = holidayDays(invoicingSheetName);
 
         Row projectRow = outputSheet.createRow(outputRowIndex++);
         projectRow.setHeightInPoints(20f);
@@ -169,6 +195,7 @@ public class DefaultExcelWriter implements ExcelWriter {
                     hoursCol,
                     costCol
             );
+            markHolidays(outputRow, holidays, firstDayCol, nbrDaysInThisMonth, freedayStyle);
         }
 
         int month = Helper.getMonthFromSheetName(invoicingSheetName);
@@ -204,6 +231,7 @@ public class DefaultExcelWriter implements ExcelWriter {
             for (int dayCol = firstDayCol; dayCol < hoursCol; dayCol++) {
                 outputRow.createCell(dayCol).setCellStyle(centerStyle);
             }
+            markHolidays(outputRow, holidays, firstDayCol, nbrDaysInThisMonth, freedayStyle);
 
             Cell hoursCell = outputRow.createCell(hoursCol);
             hoursCell.setCellValue(Helper.round(computedHours.doubleValue()));
@@ -296,6 +324,7 @@ public class DefaultExcelWriter implements ExcelWriter {
         CellStyle footerCurrencyStyle = Helper.getFooterCurrencyStyle(wb);
 
         configureConsolidatedSheetLayout(consolidatedSheet, nbrDaysInThisMonth);
+        Set<Integer> holidays = holidayDays(invoicingSheetNameEN);
 
         Row projectRow = consolidatedSheet.createRow(rowIdx++);
         projectRow.setHeightInPoints(20f);
@@ -359,6 +388,7 @@ public class DefaultExcelWriter implements ExcelWriter {
                     hoursCol,
                     costCol
             );
+            markHolidays(outRow, holidays, firstDayCol, nbrDaysInThisMonth, freedayStyle);
         }
 
         int month = Helper.getMonthFromSheetName(invoicingSheetNameEN);
@@ -398,6 +428,7 @@ public class DefaultExcelWriter implements ExcelWriter {
             for (int dayCol = firstDayCol; dayCol < hoursCol; dayCol++) {
                 outRow.createCell(dayCol).setCellStyle(centerStyle);
             }
+            markHolidays(outRow, holidays, firstDayCol, nbrDaysInThisMonth, freedayStyle);
 
             Cell adjHoursCell = outRow.createCell(hoursCol);
             adjHoursCell.setCellValue(Helper.round(computedHours.doubleValue()));

@@ -11,4 +11,7 @@ public interface ExcelFileNameGenerator {
     String generateOutputFileName(int month, int year, String serviceTeam, String directory);
     
     String generateOutputFileName(List<String> months, String serviceTeam, String directory);
+
+    /** "<project> <Month Year>.xlsx", for example "DT_ISPP January 2027.xlsx". */
+    String generateProjectFileName(String serviceTeam, String monthYear, String directory);
 }

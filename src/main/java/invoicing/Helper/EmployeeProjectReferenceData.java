@@ -24,7 +24,7 @@ public class EmployeeProjectReferenceData {
 
     public static EmployeeProjectReferenceData load() throws IOException {
         EmployeeProjectReferenceData data = new EmployeeProjectReferenceData();
-        try (InputStream is = RatesFile.open()) {
+        try (InputStream is = SettingsFile.open()) {
             data.load(is);
         }
         return data;

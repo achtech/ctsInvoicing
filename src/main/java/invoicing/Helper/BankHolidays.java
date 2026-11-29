@@ -1,5 +1,11 @@
 package invoicing.Helper;
 
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -16,76 +22,117 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Moroccan bank holidays used by the Monthly report, saved in ~/.ctsinvoicing/bank-holidays.txt.
+ * Moroccan bank holidays used by the Monthly report, saved in the Bank Holidays sheet of the shared
+ * Settings.xlsx workbook (A = Date, B = Name).
  * <p>
- * One holiday per line, the date first, then an optional name:
+ * The date is text:
  * <ul>
- *     <li>{@code 01/01 New Year's Day}: every year on that day (fixed-date holidays)</li>
- *     <li>{@code 20/03/2027 Eid al-Fitr}: that year only (Eid, the Prophet's birthday and the
+ *     <li>{@code 01/01}: every year on that day (fixed-date holidays)</li>
+ *     <li>{@code 20/03/2027}: that year only (Eid, the Prophet's birthday and the
  *     other holidays that move every year)</li>
  * </ul>
- * Lines starting with {@code #} are comments.
+ * Older versions kept them in ~/.ctsinvoicing/bank-holidays.txt; {@link SettingsMigration} copies them once.
  */
 public class BankHolidays {
 
-    private static final String FILE_NAME = "bank-holidays.txt";
+    static final String LEGACY_FILE_NAME = "bank-holidays.txt";
+
+    public static final List<String> HEADER = List.of("Date", "Name");
+
+    private String cachedText;
 
     private static final Pattern LINE = Pattern.compile(
             "^(\\d{1,2})[/.-](\\d{1,2})(?:[/.-](\\d{4}))?(?:\\s+(.*))?$");
 
-    public static final String DEFAULT_TEXT = String.join(System.lineSeparator(),
-            "# Moroccan bank holidays used by the Monthly report.",
-            "# One holiday per line: the date, then its name.",
-            "#   dd/MM       every year (fixed-date holidays)",
-            "#   dd/MM/yyyy  that year only: add Eid al-Fitr, Eid al-Adha, Islamic New Year",
-            "#               and the Prophet's birthday here each year, one line per day off.",
-            "01/01 New Year's Day",
-            "11/01 Independence Manifesto Day",
-            "14/01 Amazigh New Year",
-            "01/05 Labour Day",
-            "30/07 Throne Day",
-            "14/08 Oued Ed-Dahab Day",
-            "20/08 Revolution of the King and the People",
-            "21/08 Youth Day",
-            "31/10 Unity Day",
-            "06/11 Green March",
-            "18/11 Independence Day",
-            "");
+    /** The fixed-date holidays, as rows of the Bank Holidays sheet. */
+    public static final List<List<String>> DEFAULT_ROWS = List.of(
+            List.of("01/01", "New Year's Day"),
+            List.of("11/01", "Independence Manifesto Day"),
+            List.of("14/01", "Amazigh New Year"),
+            List.of("01/05", "Labour Day"),
+            List.of("30/07", "Throne Day"),
+            List.of("14/08", "Oued Ed-Dahab Day"),
+            List.of("20/08", "Revolution of the King and the People"),
+            List.of("21/08", "Youth Day"),
+            List.of("31/10", "Unity Day"),
+            List.of("06/11", "Green March"),
+            List.of("18/11", "Independence Day")
+    );
 
-    private final Path folder;
-
-    public BankHolidays() {
-        this(Path.of(System.getProperty("user.home", "."), ".ctsinvoicing"));
+    /** The saved holidays as rows (date, name), or the fixed-date holidays when the sheet is missing. */
+    public List<List<String>> loadRows() {
+        List<List<String>> rows = SettingsFile.readRows(SettingsFile.BANK_HOLIDAYS_SHEET);
+        return rows == null ? DEFAULT_ROWS : rows;
     }
 
-    public BankHolidays(Path folder) {
-        this.folder = folder;
+    public void saveRows(List<List<String>> rows) throws IOException {
+        List<List<String>> clean = new ArrayList<>();
+        for (List<String> row : rows) {
+            String date = row.isEmpty() || row.get(0) == null ? "" : row.get(0).trim();
+            String name = row.size() < 2 || row.get(1) == null ? "" : row.get(1).trim();
+            if (!date.isEmpty() || !name.isEmpty()) clean.add(List.of(date, name));
+        }
+        SettingsFile.update(wb -> {
+            SettingsFile.writeRows(wb, SettingsFile.BANK_HOLIDAYS_SHEET, HEADER, clean);
+            keepDatesAsText(wb);
+        });
     }
 
-    public Path getFile() {
-        return folder.resolve(FILE_NAME);
+    /** Formats the Date column as text, so Excel doesn't turn 01/01 into a date of one year. */
+    public static void keepDatesAsText(Workbook wb) {
+        Sheet sheet = wb.getSheet(SettingsFile.BANK_HOLIDAYS_SHEET);
+        if (sheet == null) return;
+        CellStyle text = wb.createCellStyle();
+        text.setDataFormat(wb.createDataFormat().getFormat("@"));
+        sheet.setDefaultColumnStyle(0, text);
+        for (Row row : sheet) {
+            Cell cell = row.getCell(0);
+            if (cell != null && row.getRowNum() > 0) cell.setCellStyle(text);
+        }
     }
 
-    /** The saved text, or the default list when nothing was saved yet. */
+    /** The saved holidays as "date name" lines. */
     public String loadText() {
-        Path file = getFile();
-        if (!Files.exists(file)) {
-            return DEFAULT_TEXT;
-        }
-        try {
-            return Files.readString(file, StandardCharsets.UTF_8).replace("﻿", "");
-        } catch (IOException e) {
-            System.err.println("Unable to read " + file + ": " + e.getMessage());
-            return DEFAULT_TEXT;
-        }
+        return toText(loadRows());
     }
 
-    public void saveText(String text) throws IOException {
-        Files.createDirectories(folder);
-        Files.writeString(getFile(), text == null ? "" : text, StandardCharsets.UTF_8);
+    static String toText(List<List<String>> rows) {
+        StringBuilder sb = new StringBuilder();
+        for (List<String> row : rows) {
+            String date = row.isEmpty() ? "" : row.get(0).trim();
+            String name = row.size() < 2 ? "" : row.get(1).trim();
+            sb.append(date).append(name.isEmpty() ? "" : " " + name).append(System.lineSeparator());
+        }
+        return sb.toString();
     }
 
-    /** Lines that are neither blank, comments nor valid dates, to warn about before saving. */
+    /** Rows (date, name) of the former ~/.ctsinvoicing/bank-holidays.txt, comments left out. */
+    static List<List<String>> readLegacyRows(Path file) throws IOException {
+        List<List<String>> rows = new ArrayList<>();
+        for (String raw : Files.readString(file, StandardCharsets.UTF_8).replace("\uFEFF", "").split("\\R")) {
+            String line = raw.trim();
+            if (line.isEmpty() || line.startsWith("#")) continue;
+            String[] parts = line.split("\\s+", 2);
+            rows.add(List.of(parts[0], parts.length > 1 ? parts[1].trim() : ""));
+        }
+        return rows;
+    }
+
+    /** Dates of the rows that aren't valid (dd/MM or dd/MM/yyyy), to warn about before saving. */
+    public static List<String> invalidDates(List<List<String>> rows) {
+        List<String> invalid = new ArrayList<>();
+        for (List<String> row : rows) {
+            String date = row.isEmpty() || row.get(0) == null ? "" : row.get(0).trim();
+            String name = row.size() < 2 || row.get(1) == null ? "" : row.get(1).trim();
+            if (date.isEmpty() && name.isEmpty()) continue;
+            if (date.contains(" ") || parse(date, 2000) == null) {
+                invalid.add(date.isEmpty() ? "(no date) " + name : date);
+            }
+        }
+        return invalid;
+    }
+
+    /** Lines that are neither blank, comments nor valid dates. */
     public static List<String> invalidLines(String text) {
         List<String> invalid = new ArrayList<>();
         for (String raw : text.split("\\R")) {
@@ -102,7 +149,10 @@ public class BankHolidays {
 
     /** Days of {@code month} (1 to 31) that are bank holidays. */
     public Set<Integer> daysOff(YearMonth month) {
-        return daysOff(loadText(), month);
+        if (cachedText == null) {
+            cachedText = loadText(); // read once per report, not once per project
+        }
+        return daysOff(cachedText, month);
     }
 
     static Set<Integer> daysOff(String text, YearMonth month) {

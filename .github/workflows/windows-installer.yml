@@ -1,0 +1,32 @@
+name: Windows installer
+
+# Builds the "Italy Invoice" setup file. Download it from the run's Artifacts section.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  installer:
+    # windows-2022 comes with WiX Toolset 3, which jpackage needs to build the setup .exe.
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Build the installer
+        shell: bash
+        # The run number goes into the version so each new setup upgrades the installed app.
+        run: mvn -B clean package -Pinstaller "-Dinstaller.version=1.0.${{ github.run_number }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Italy-Invoice-installer
+          path: target/installer/*.exe
+          if-no-files-found: error

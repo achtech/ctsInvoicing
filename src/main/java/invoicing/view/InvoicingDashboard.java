@@ -499,6 +499,15 @@ public class InvoicingDashboard extends JFrame {
                 openFile(this, rates);
             });
             right.add(openRates);
+            JButton settingsFolder = linkButton("Settings folder");
+            settingsFolder.setToolTipText("Choose the folder (for example a synced OneDrive folder) that holds Settings.xlsx");
+            settingsFolder.addActionListener(e -> {
+                if (SettingsFolderDialog.change(this)) {
+                    addLog("Settings.xlsx: " + SettingsFile.editableFile().getAbsolutePath());
+                    refreshRatesInfo();
+                }
+            });
+            right.add(settingsFolder);
             JButton extSettings = linkButton("Settings");
             extSettings.setToolTipText("Every sheet of Settings.xlsx: Rate, Teams, Projects, Saved EXT, Management FTE and Bank Holidays");
             extSettings.addActionListener(e -> {

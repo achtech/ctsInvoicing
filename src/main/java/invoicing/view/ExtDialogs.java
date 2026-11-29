@@ -1,5 +1,6 @@
 package invoicing.view;
 
+import invoicing.Helper.BankHolidays;
 import invoicing.Helper.ExtSettings;
 import invoicing.Helper.ExtSettings.ExtMapping;
 import invoicing.service.ext.ExtMappingPrompt;
@@ -119,12 +120,29 @@ public final class ExtDialogs {
         managementPanel.add(new JLabel("Management team, not counted in the FTE column (one name per line):"), BorderLayout.NORTH);
         managementPanel.add(new JScrollPane(managementArea), BorderLayout.CENTER);
 
+        // --- Bank holidays tab
+        BankHolidays bankHolidays = new BankHolidays();
+        JTextArea holidaysArea = new JTextArea(bankHolidays.loadText(), 12, 40);
+        holidaysArea.setFont(new Font("Consolas", Font.PLAIN, 13));
+        JButton resetHolidays = new JButton("Restore fixed-date holidays");
+        resetHolidays.addActionListener(e -> holidaysArea.setText(BankHolidays.DEFAULT_TEXT));
+        JPanel holidaysButtons = new JPanel(new FlowLayout(FlowLayout.LEFT));
+        holidaysButtons.add(resetHolidays);
+        JPanel holidaysPanel = new JPanel(new BorderLayout());
+        holidaysPanel.setBorder(new EmptyBorder(8, 8, 8, 8));
+        holidaysPanel.add(new JLabel("<html>Moroccan bank holidays, shown as a blue \"F\" in the Monthly report. "
+                + "<b>dd/MM</b> repeats every year; <b>dd/MM/yyyy</b> is that year only "
+                + "(add Eid and the Prophet's birthday each year).</html>"), BorderLayout.NORTH);
+        holidaysPanel.add(new JScrollPane(holidaysArea), BorderLayout.CENTER);
+        holidaysPanel.add(holidaysButtons, BorderLayout.SOUTH);
+
         JTabbedPane tabs = new JTabbedPane();
         tabs.addTab("Saved EXT", mappingPanel);
         tabs.addTab("Management (FTE)", managementPanel);
+        tabs.addTab("Bank holidays", holidaysPanel);
         tabs.setPreferredSize(new Dimension(950, 480));
 
-        int choice = JOptionPane.showOptionDialog(parent, tabs, "EXT Settings",
+        int choice = JOptionPane.showOptionDialog(parent, tabs, "Settings",
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE, null,
                 new Object[]{"Save", "Cancel"}, "Save");
         stopEditing(table);
@@ -143,9 +161,17 @@ public final class ExtDialogs {
         try {
             settings.saveMappings(mappings);
             settings.saveManagement(Arrays.asList(managementArea.getText().split("\\R")));
-            JOptionPane.showMessageDialog(parent, "EXT settings saved in " + settings.getFolder());
+            bankHolidays.saveText(holidaysArea.getText());
+            List<String> invalid = BankHolidays.invalidLines(holidaysArea.getText());
+            if (invalid.isEmpty()) {
+                JOptionPane.showMessageDialog(parent, "Settings saved in " + settings.getFolder());
+            } else {
+                JOptionPane.showMessageDialog(parent, "Settings saved in " + settings.getFolder()
+                                + ".\n\nThese bank holiday lines aren't dates and are ignored:\n" + String.join("\n", invalid),
+                        "Settings", JOptionPane.WARNING_MESSAGE);
+            }
         } catch (Exception ex) {
-            JOptionPane.showMessageDialog(parent, "Unable to save the EXT settings:\n" + ex.getMessage(),
+            JOptionPane.showMessageDialog(parent, "Unable to save the settings:\n" + ex.getMessage(),
                     "Error", JOptionPane.ERROR_MESSAGE);
         }
     }

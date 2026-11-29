@@ -1,7 +1,9 @@
 package invoicing.service.month.impl;
 
+import invoicing.Helper.BankHolidays;
 import invoicing.Helper.EmployeeProjectReferenceData;
 import invoicing.Helper.Helper;
+import invoicing.Helper.MonthReportStyle;
 import invoicing.service.month.ExcelWriter;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -15,17 +17,47 @@ import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import java.math.BigDecimal;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 public class DefaultExcelWriter implements ExcelWriter {
     private final EmployeeProjectReferenceData referenceData;
+    private final BankHolidays bankHolidays;
 
     public DefaultExcelWriter() throws Exception {
         referenceData = EmployeeProjectReferenceData.load();
+        bankHolidays = new BankHolidays();
+    }
+
+    /** The sheet's month, in the year closest to today (sheet names carry no year). */
+    private static YearMonth yearMonth(String englishSheetName) {
+        int month = Helper.getMonthFromSheetName(englishSheetName);
+        return YearMonth.of(BankHolidays.yearClosestToToday(month), month);
+    }
+
+    /** "January 2027", for the report title. */
+    public static String monthLabel(String englishSheetName) {
+        YearMonth ym = yearMonth(englishSheetName);
+        return ym.getMonth().getDisplayName(java.time.format.TextStyle.FULL, java.util.Locale.US) + " " + ym.getYear();
+    }
+
+    /** Puts a blue "F" in every bank holiday cell of a person's row. */
+    private void markHolidays(Row row, Set<Integer> holidayDays, int firstDayCol, int nbrDays, MonthReportStyle style) {
+        for (int day : holidayDays) {
+            if (day < 1 || day > nbrDays) {
+                continue;
+            }
+            int col = firstDayCol + day - 1;
+            Cell cell = row.getCell(col) != null ? row.getCell(col) : row.createCell(col);
+            cell.setBlank();
+            cell.setCellValue("F");
+            cell.setCellStyle(style.day(MonthReportStyle.Day.HOLIDAY, false));
+        }
     }
 
     @Override
@@ -74,126 +106,96 @@ public class DefaultExcelWriter implements ExcelWriter {
             System.err.println("Skipping invoicing details sheet: input or output sheet not found.");
             return;
         }
+        MonthReportStyle style = MonthReportStyle.of(outputWorkbook);
+        int nbrDays = Helper.numberOfDays(invoicingSheetName);
+        MonthReportStyle.setColumnWidths(outputSheet, nbrDays);
+        int row = style.writeTitleAndLegend(outputSheet, 0, monthLabel(invoicingSheetName));
+        writeProjectBlock(inputWorkbook, outputSheet, row, serviceTeam, invoicingSheetNameES, invoicingSheetName,
+                ajustesSheetName, facturacionSheetName);
+        // One project per sheet: keep the names and the day headers in view (band, header and weekday rows).
+        outputSheet.createFreezePane(4, row + 3);
+    }
 
-        int outputRowIndex = 0;
-        int nbrDaysInThisMonth = Helper.numberOfDays(invoicingSheetName);
-        int transformedHoursCol = 4 + nbrDaysInThisMonth;
-        int transformedCostCol = transformedHoursCol + 1;
+    @Override
+    public int copyServiceHoursToConsolidatedSheet(
+            Workbook inputWorkbook,
+            Sheet consolidatedSheet,
+            int startRow,
+            String serviceTeam,
+            String invoicingSheetNameES,
+            String invoicingSheetNameEN,
+            String ajustesSheetName,
+            String facturacionSheetName
+    ) {
+        if (inputWorkbook.getSheet(invoicingSheetNameES) == null) {
+            System.err.println("Skipping consolidated sheet: input sheet not found: " + invoicingSheetNameES);
+            return startRow;
+        }
+        int nbrDays = Helper.numberOfDays(invoicingSheetNameEN);
+        int row = startRow;
+        if (row == 0) {
+            MonthReportStyle.setColumnWidths(consolidatedSheet, nbrDays);
+            row = MonthReportStyle.of(consolidatedSheet.getWorkbook())
+                    .writeTitleAndLegend(consolidatedSheet, 0, monthLabel(invoicingSheetNameEN));
+            consolidatedSheet.createFreezePane(4, 0);
+        }
+        row = writeProjectBlock(inputWorkbook, consolidatedSheet, row, serviceTeam, invoicingSheetNameES,
+                invoicingSheetNameEN, ajustesSheetName, facturacionSheetName);
+        consolidatedSheet.createRow(row++);
+        return row;
+    }
+
+    /**
+     * Writes one project: band, headers, a row per person and per adjustment, and the total row.
+     * Returns the row after the total row.
+     */
+    private int writeProjectBlock(Workbook inputWorkbook, Sheet sheet, int startRow, String serviceTeam,
+                                  String invoicingSheetNameES, String invoicingSheetNameEN,
+                                  String ajustesSheetName, String facturacionSheetName) {
+        Sheet inputSheet = inputWorkbook.getSheet(invoicingSheetNameES);
+        MonthReportStyle style = MonthReportStyle.of(sheet.getWorkbook());
+        YearMonth yearMonth = yearMonth(invoicingSheetNameEN);
+        Set<Integer> holidays = bankHolidays.daysOff(yearMonth);
+
+        int nbrDays = Helper.numberOfDays(invoicingSheetNameEN);
         int firstDayCol = 4;
-        int hoursCol = firstDayCol + nbrDaysInThisMonth;
+        int hoursCol = firstDayCol + nbrDays;
         int costCol = hoursCol + 1;
+        int rowIdx = startRow;
 
-        CellStyle headerStyle = Helper.getHeaderStyle(outputWorkbook);
-        CellStyle projectBandStyle = Helper.getProjectBandStyle(outputWorkbook);
-        CellStyle centerStyle = Helper.getCenterStandardStyle(outputWorkbook);
-        CellStyle leftStyle = Helper.getLeftStandardStyle(outputWorkbook);
-        CellStyle currencyStyle = Helper.getCurrencyStyle(outputWorkbook);
-        CellStyle categoryStyle = Helper.getCategoryStyle(outputWorkbook);
-        CellStyle dayValueStyle = Helper.getDayValueStyle(outputWorkbook);
-        CellStyle emptyDayStyle = Helper.getEmptyDayStyle(outputWorkbook);
-        CellStyle dateStyle = Helper.getDateStyle(outputWorkbook);
-        CellStyle vacanceStyle = Helper.getVacanceStyle(outputWorkbook);
-        CellStyle freedayStyle = Helper.getFreedayStyle(outputWorkbook);
-        CellStyle sickLeaveStyle = Helper.getSickLeaveStyle(outputWorkbook);
-        CellStyle legalAbsenceStyle = Helper.getLegalAbsenceStyle(outputWorkbook);
-        CellStyle footerCurrencyStyle = Helper.getFooterCurrencyStyle(outputWorkbook);
+        Row band = style.writeBand(sheet, rowIdx++, serviceTeam, hoursCol, costCol);
+        rowIdx = style.writeHeaders(sheet, rowIdx, yearMonth, nbrDays);
 
-        configureConsolidatedSheetLayout(outputSheet, nbrDaysInThisMonth);
-
-        Row projectRow = outputSheet.createRow(outputRowIndex++);
-        projectRow.setHeightInPoints(20f);
-        Cell projectNameCell = projectRow.createCell(0);
-        projectNameCell.setCellValue(serviceTeam);
-        projectNameCell.setCellStyle(projectBandStyle);
-        for (int col = 1; col <= 2; col++) {
-            Cell fillerCell = projectRow.createCell(col);
-            fillerCell.setCellStyle(projectBandStyle);
-        }
-        outputSheet.addMergedRegion(new CellRangeAddress(projectRow.getRowNum(), projectRow.getRowNum(), 0, 2));
-
-        Row headerRow = outputSheet.createRow(outputRowIndex++);
-        String[] headers = {"Empl. NÂ°", "Person", "Category", "Rate", "Working Hours", "Cost (Euro)"};
-        for (int i = 0; i < headers.length; i++) {
-            Cell cell = headerRow.createCell(i);
-            cell.setCellValue(headers[i]);
-            cell.setCellStyle(headerStyle);
-        }
-        headerRow.setHeightInPoints(20f);
-        String[] consolidatedHeaders = {"Empl. N" + '\u00B0', "Person", "Category", "Rates"};
-        for (int i = 0; i < consolidatedHeaders.length; i++) {
-            Cell cell = headerRow.getCell(i) != null ? headerRow.getCell(i) : headerRow.createCell(i);
-            cell.setCellValue(consolidatedHeaders[i]);
-            cell.setCellStyle(headerStyle);
-        }
-        for (int day = 1; day <= nbrDaysInThisMonth; day++) {
-            Cell dayCell = headerRow.getCell(firstDayCol + day - 1) != null
-                    ? headerRow.getCell(firstDayCol + day - 1)
-                    : headerRow.createCell(firstDayCol + day - 1);
-            dayCell.setCellValue(day);
-            dayCell.setCellStyle(dateStyle);
-        }
-        Cell hoursHeaderCell = headerRow.createCell(hoursCol);
-        hoursHeaderCell.setCellValue("Working Hours");
-        hoursHeaderCell.setCellStyle(headerStyle);
-        Cell costHeaderCell = headerRow.createCell(costCol);
-        costHeaderCell.setCellValue("Cost (Euro)");
-        costHeaderCell.setCellStyle(headerStyle);
-
-        Map<BigDecimal, List<Row>> maps = getAllData(inputSheet);
-        Map<BigDecimal, List<Row>> mapsByServiceTeam = filterRowsByServiceTeam(maps, serviceTeam);
-        Map<BigDecimal, Row> mergedMaps = transformRows(inputWorkbook, facturacionSheetName, mapsByServiceTeam);
+        Map<BigDecimal, List<Row>> allData = getAllData(inputSheet);
+        Map<BigDecimal, List<Row>> teamData = filterRowsByServiceTeam(allData, serviceTeam);
+        Map<BigDecimal, Row> mergedData = transformRows(inputWorkbook, facturacionSheetName, teamData);
         List<Integer> dataRowIndices = new ArrayList<>();
 
-        for (Map.Entry<BigDecimal, Row> entry : mergedMaps.entrySet()) {
-            Row outputRow = outputSheet.createRow(outputRowIndex);
-            outputRow.setHeightInPoints(20f);
-            dataRowIndices.add(outputRowIndex);
-            outputRowIndex++;
-            writeConsolidatedDataRow(
-                    outputRow,
-                    entry.getValue(),
-                    leftStyle,
-                    centerStyle,
-                    currencyStyle,
-                    categoryStyle,
-                    dayValueStyle,
-                    emptyDayStyle,
-                    vacanceStyle,
-                    freedayStyle,
-                    sickLeaveStyle,
-                    legalAbsenceStyle,
-                    transformedHoursCol,
-                    transformedCostCol,
-                    nbrDaysInThisMonth,
-                    firstDayCol,
-                    hoursCol,
-                    costCol
-            );
+        for (Map.Entry<BigDecimal, Row> entry : mergedData.entrySet()) {
+            boolean zebra = dataRowIndices.size() % 2 == 1;
+            Row outRow = sheet.createRow(rowIdx);
+            outRow.setHeightInPoints(18f);
+            dataRowIndices.add(rowIdx++);
+            writeDataRow(outRow, entry.getValue(), style, zebra, yearMonth, hoursCol, nbrDays, firstDayCol, costCol);
+            markHolidays(outRow, holidays, firstDayCol, nbrDays, style);
         }
 
-        int month = Helper.getMonthFromSheetName(invoicingSheetName);
-        List<Row> ajustesRows = getAdjustmentSheetData(inputWorkbook, ajustesSheetName, serviceTeam, month);
-        for (Row row : ajustesRows) {
-            Row outputRow = outputSheet.createRow(outputRowIndex);
-            outputRow.setHeightInPoints(20f);
-            dataRowIndices.add(outputRowIndex);
-            outputRowIndex++;
+        int month = yearMonth.getMonthValue();
+        for (Row adjRow : getAdjustmentSheetData(inputWorkbook, ajustesSheetName, serviceTeam, month)) {
+            boolean zebra = dataRowIndices.size() % 2 == 1;
+            Row outRow = sheet.createRow(rowIdx);
+            outRow.setHeightInPoints(18f);
+            dataRowIndices.add(rowIdx++);
 
-            outputRow.createCell(0).setCellStyle(centerStyle);
+            outRow.createCell(0).setCellStyle(style.center(zebra));
+            Cell descCell = outRow.createCell(1);
+            descCell.setCellValue(adjRow.getCell(6) != null ? adjRow.getCell(6).getStringCellValue() : "");
+            descCell.setCellStyle(style.text(zebra));
+            outRow.createCell(2).setCellStyle(style.category(zebra));
 
-            Cell personCell = outputRow.createCell(1);
-            personCell.setCellValue(row.getCell(6).getStringCellValue());
-            personCell.setCellStyle(leftStyle);
-
-            outputRow.createCell(2).setCellStyle(centerStyle);
-
-            BigDecimal hourlyRate = new BigDecimal(row.getCell(15).getNumericCellValue());
-            Cell rateCell = outputRow.createCell(3);
-            rateCell.setCellValue(Helper.round(hourlyRate.doubleValue()));
-            rateCell.setCellStyle(currencyStyle);
-
-            BigDecimal workingHours = new BigDecimal(row.getCell(12).getNumericCellValue());
-            BigDecimal adjustmentCost = new BigDecimal(row.getCell(16).getNumericCellValue());
+            BigDecimal workingHours = new BigDecimal(adjRow.getCell(12).getNumericCellValue());
+            BigDecimal hourlyRate = new BigDecimal(adjRow.getCell(15).getNumericCellValue());
+            BigDecimal adjustmentCost = new BigDecimal(adjRow.getCell(16).getNumericCellValue());
             BigDecimal computedHours = workingHours;
             if (workingHours.compareTo(BigDecimal.ZERO) == 0 && adjustmentCost.compareTo(BigDecimal.ZERO) != 0) {
                 computedHours = hourlyRate.compareTo(BigDecimal.ZERO) == 0
@@ -201,42 +203,56 @@ public class DefaultExcelWriter implements ExcelWriter {
                         : adjustmentCost.divide(hourlyRate, 10, java.math.RoundingMode.HALF_UP);
             }
 
-            for (int dayCol = firstDayCol; dayCol < hoursCol; dayCol++) {
-                outputRow.createCell(dayCol).setCellStyle(centerStyle);
+            Cell rateCell = outRow.createCell(3);
+            if (hourlyRate.compareTo(BigDecimal.ZERO) != 0) {
+                rateCell.setCellValue(Helper.round(hourlyRate.doubleValue()));
             }
+            rateCell.setCellStyle(style.currency(zebra));
 
-            Cell hoursCell = outputRow.createCell(hoursCol);
+            for (int day = 1; day <= nbrDays; day++) {
+                outRow.createCell(firstDayCol + day - 1)
+                        .setCellStyle(style.dayFor("", MonthReportStyle.isWeekend(yearMonth, day), zebra));
+            }
+            markHolidays(outRow, holidays, firstDayCol, nbrDays, style);
+
+            Cell hoursCell = outRow.createCell(hoursCol);
             hoursCell.setCellValue(Helper.round(computedHours.doubleValue()));
-            hoursCell.setCellStyle(centerStyle);
+            hoursCell.setCellStyle(style.center(zebra));
 
-            Cell costCell = outputRow.createCell(costCol);
+            Cell costCell = outRow.createCell(costCol);
             if (workingHours.compareTo(BigDecimal.ZERO) == 0) {
                 costCell.setCellValue(Helper.round(adjustmentCost.doubleValue()));
             } else {
                 costCell.setCellValue(Helper.round(workingHours.multiply(hourlyRate).doubleValue()));
             }
-            costCell.setCellStyle(currencyStyle);
+            costCell.setCellStyle(style.currency(zebra));
         }
 
-        Row totalRow = outputSheet.createRow(outputRowIndex);
+        Row totalRow = sheet.createRow(rowIdx);
         totalRow.setHeightInPoints(20f);
-        int totalLabelStartCol = Math.max(2, hoursCol - 2);
-        int totalLabelEndCol = Math.max(totalLabelStartCol, hoursCol - 1);
-        Cell totalLabelCell = totalRow.createCell(totalLabelStartCol);
-        totalLabelCell.setCellValue("Total");
-        totalLabelCell.setCellStyle(headerStyle);
-        outputSheet.addMergedRegion(new CellRangeAddress(outputRowIndex, outputRowIndex, totalLabelStartCol, totalLabelEndCol));
+        for (int c = 0; c < hoursCol - 2; c++) {
+            totalRow.createCell(c).setCellStyle(style.totalBlank());
+        }
+        Cell totalLabel = totalRow.createCell(hoursCol - 2);
+        totalLabel.setCellValue("Total");
+        totalLabel.setCellStyle(style.totalLabel());
+        totalRow.createCell(hoursCol - 1).setCellStyle(style.totalLabel());
+        sheet.addMergedRegion(new CellRangeAddress(rowIdx, rowIdx, hoursCol - 2, hoursCol - 1));
 
-        String hoursColumnLetter = Helper.getColumnLetter(hoursCol);
-        Cell totalHoursCell = totalRow.createCell(hoursCol);
-        totalHoursCell.setCellFormula(buildSumFormula(hoursColumnLetter, dataRowIndices));
-        totalHoursCell.setCellStyle(headerStyle);
+        String hoursLetter = Helper.getColumnLetter(hoursCol);
+        String costLetter = Helper.getColumnLetter(costCol);
+        Cell totalHours = totalRow.createCell(hoursCol);
+        totalHours.setCellFormula(buildSumFormula(hoursLetter, dataRowIndices));
+        totalHours.setCellStyle(style.totalNumber());
+        Cell totalCost = totalRow.createCell(costCol);
+        totalCost.setCellFormula(buildSumFormula(costLetter, dataRowIndices));
+        totalCost.setCellStyle(style.totalCurrency());
 
-        String costColumnLetter = Helper.getColumnLetter(costCol);
-        Cell totalCostCell = totalRow.createCell(costCol);
-        totalCostCell.setCellFormula(buildSumFormula(costColumnLetter, dataRowIndices));
-        totalCostCell.setCellStyle(footerCurrencyStyle);
+        // The band repeats the project's totals on the right.
+        band.getCell(hoursCol).setCellFormula(hoursLetter + (rowIdx + 1));
+        band.getCell(costCol).setCellFormula(costLetter + (rowIdx + 1));
 
+        return rowIdx + 1;
     }
 
     private String buildSumFormula(String columnLetter, List<Integer> rowIndices) {
@@ -254,364 +270,74 @@ public class DefaultExcelWriter implements ExcelWriter {
         return formula.toString();
     }
 
-    @Override
-    public int copyServiceHoursToConsolidatedSheet(
-            Workbook inputWorkbook,
-            Sheet consolidatedSheet,
-            int startRow,
-            String serviceTeam,
-            String invoicingSheetNameES,
-            String invoicingSheetNameEN,
-            String ajustesSheetName,
-            String facturacionSheetName
-    ) {
-        Sheet inputSheet = inputWorkbook.getSheet(invoicingSheetNameES);
-        if (inputSheet == null) {
-            System.err.println("Skipping consolidated sheet: input sheet not found: " + invoicingSheetNameES);
-            return startRow;
-        }
-
-        int nbrDaysInThisMonth = Helper.numberOfDays(invoicingSheetNameEN);
-        int transformedHoursCol = 4 + nbrDaysInThisMonth;
-        int transformedCostCol = transformedHoursCol + 1;
-        int firstDayCol = 4;
-        int hoursCol = firstDayCol + nbrDaysInThisMonth;
-        int costCol = hoursCol + 1;
-        int rowIdx = startRow;
-
-        Workbook wb = consolidatedSheet.getWorkbook();
-        CellStyle headerStyle = Helper.getHeaderStyle(wb);
-        CellStyle projectBandStyle = Helper.getProjectBandStyle(wb);
-        CellStyle leftStyle = Helper.getLeftStandardStyle(wb);
-        CellStyle centerStyle = Helper.getCenterStandardStyle(wb);
-        CellStyle currencyStyle = Helper.getCurrencyStyle(wb);
-        CellStyle categoryStyle = Helper.getCategoryStyle(wb);
-        CellStyle dayValueStyle = Helper.getDayValueStyle(wb);
-        CellStyle emptyDayStyle = Helper.getEmptyDayStyle(wb);
-        CellStyle dateStyle = Helper.getDateStyle(wb);
-        CellStyle vacanceStyle = Helper.getVacanceStyle(wb);
-        CellStyle freedayStyle = Helper.getFreedayStyle(wb);
-        CellStyle sickLeaveStyle = Helper.getSickLeaveStyle(wb);
-        CellStyle legalAbsenceStyle = Helper.getLegalAbsenceStyle(wb);
-        CellStyle footerCurrencyStyle = Helper.getFooterCurrencyStyle(wb);
-
-        configureConsolidatedSheetLayout(consolidatedSheet, nbrDaysInThisMonth);
-
-        Row projectRow = consolidatedSheet.createRow(rowIdx++);
-        projectRow.setHeightInPoints(20f);
-        Cell projectNameCell = projectRow.createCell(0);
-        projectNameCell.setCellValue(serviceTeam);
-        projectNameCell.setCellStyle(projectBandStyle);
-        for (int col = 1; col <= 2; col++) {
-            Cell fillerCell = projectRow.createCell(col);
-            fillerCell.setCellStyle(projectBandStyle);
-        }
-        consolidatedSheet.addMergedRegion(new CellRangeAddress(projectRow.getRowNum(), projectRow.getRowNum(), 0, 2));
-
-        Row headerRow = consolidatedSheet.createRow(rowIdx++);
-        headerRow.setHeightInPoints(20f);
-        String[] headers = {"Empl. N" + '\u00B0', "Person", "Category", "Rates"};
-        for (int i = 0; i < headers.length; i++) {
-            Cell cell = headerRow.createCell(i);
-            cell.setCellValue(headers[i]);
-            cell.setCellStyle(headerStyle);
-        }
-        for (int day = 1; day <= nbrDaysInThisMonth; day++) {
-            Cell dayCell = headerRow.createCell(firstDayCol + day - 1);
-            dayCell.setCellValue(day);
-            dayCell.setCellStyle(dateStyle);
-        }
-        Cell hoursHeaderCell = headerRow.createCell(hoursCol);
-        hoursHeaderCell.setCellValue("Working Hours");
-        hoursHeaderCell.setCellStyle(headerStyle);
-        Cell costHeaderCell = headerRow.createCell(costCol);
-        costHeaderCell.setCellValue("Cost (Euro)");
-        costHeaderCell.setCellStyle(headerStyle);
-
-        Map<BigDecimal, List<Row>> allData = getAllData(inputSheet);
-        Map<BigDecimal, List<Row>> teamData = filterRowsByServiceTeam(allData, serviceTeam);
-        Map<BigDecimal, Row> mergedData = transformRows(inputWorkbook, facturacionSheetName, teamData);
-        List<Integer> dataRowIndices = new ArrayList<>();
-
-        for (Map.Entry<BigDecimal, Row> entry : mergedData.entrySet()) {
-            Row srcRow = entry.getValue();
-            Row outRow = consolidatedSheet.createRow(rowIdx);
-            outRow.setHeightInPoints(20f);
-            dataRowIndices.add(rowIdx);
-            rowIdx++;
-            writeConsolidatedDataRow(
-                    outRow,
-                    srcRow,
-                    leftStyle,
-                    centerStyle,
-                    currencyStyle,
-                    categoryStyle,
-                    dayValueStyle,
-                    emptyDayStyle,
-                    vacanceStyle,
-                    freedayStyle,
-                    sickLeaveStyle,
-                    legalAbsenceStyle,
-                    transformedHoursCol,
-                    transformedCostCol,
-                    nbrDaysInThisMonth,
-                    firstDayCol,
-                    hoursCol,
-                    costCol
-            );
-        }
-
-        int month = Helper.getMonthFromSheetName(invoicingSheetNameEN);
-        List<Row> adjustments = getAdjustmentSheetData(inputWorkbook, ajustesSheetName, serviceTeam, month);
-        for (Row adjRow : adjustments) {
-            Row outRow = consolidatedSheet.createRow(rowIdx);
-            outRow.setHeightInPoints(20f);
-            dataRowIndices.add(rowIdx);
-            rowIdx++;
-
-            outRow.createCell(0).setCellStyle(centerStyle);
-
-            Cell descCell = outRow.createCell(1);
-            descCell.setCellValue(adjRow.getCell(6) != null ? adjRow.getCell(6).getStringCellValue() : "");
-            descCell.setCellStyle(leftStyle);
-
-            outRow.createCell(2).setCellStyle(centerStyle);
-
-            BigDecimal workingHours = new BigDecimal(adjRow.getCell(12).getNumericCellValue());
-            BigDecimal hourlyRate = new BigDecimal(adjRow.getCell(15).getNumericCellValue());
-            BigDecimal adjustmentCost = new BigDecimal(adjRow.getCell(16).getNumericCellValue());
-            BigDecimal computedHours = workingHours;
-            if (workingHours.compareTo(BigDecimal.ZERO) == 0 && adjustmentCost.compareTo(BigDecimal.ZERO) != 0) {
-                computedHours = hourlyRate.compareTo(BigDecimal.ZERO) == 0
-                        ? adjustmentCost
-                        : adjustmentCost.divide(hourlyRate, 10, java.math.RoundingMode.HALF_UP);
-            }
-
-            Cell adjRateCell = outRow.createCell(3);
-            if (hourlyRate.compareTo(BigDecimal.ZERO) != 0) {
-                adjRateCell.setCellValue(Helper.round(hourlyRate.doubleValue()));
-            } else {
-                adjRateCell.setCellValue("");
-            }
-            adjRateCell.setCellStyle(currencyStyle);
-
-            for (int dayCol = firstDayCol; dayCol < hoursCol; dayCol++) {
-                outRow.createCell(dayCol).setCellStyle(centerStyle);
-            }
-
-            Cell adjHoursCell = outRow.createCell(hoursCol);
-            adjHoursCell.setCellValue(Helper.round(computedHours.doubleValue()));
-            adjHoursCell.setCellStyle(centerStyle);
-
-            Cell adjCostCell = outRow.createCell(costCol);
-            if (workingHours.compareTo(BigDecimal.ZERO) == 0) {
-                adjCostCell.setCellValue(Helper.round(adjustmentCost.doubleValue()));
-            } else {
-                adjCostCell.setCellValue(Helper.round(workingHours.multiply(hourlyRate).doubleValue()));
-            }
-            adjCostCell.setCellStyle(currencyStyle);
-        }
-
-        String hoursColumnLetter = Helper.getColumnLetter(hoursCol);
-        String costColumnLetter = Helper.getColumnLetter(costCol);
-
-        StringBuilder hoursFormula = new StringBuilder("SUM(");
-        for (int i = 0; i < dataRowIndices.size(); i++) {
-            hoursFormula.append(hoursColumnLetter).append(dataRowIndices.get(i) + 1);
-            if (i < dataRowIndices.size() - 1) {
-                hoursFormula.append(",");
-            }
-        }
-        hoursFormula.append(")");
-
-        StringBuilder costFormula = new StringBuilder("SUM(");
-        for (int i = 0; i < dataRowIndices.size(); i++) {
-            costFormula.append(costColumnLetter).append(dataRowIndices.get(i) + 1);
-            if (i < dataRowIndices.size() - 1) {
-                costFormula.append(",");
-            }
-        }
-        costFormula.append(")");
-
-        Row bottomTotalRow = consolidatedSheet.createRow(rowIdx++);
-        bottomTotalRow.setHeightInPoints(20f);
-        int totalLabelStartCol = Math.max(2, hoursCol - 2);
-        int totalLabelEndCol = Math.max(totalLabelStartCol, hoursCol - 1);
-        Cell bottomLabelCell = bottomTotalRow.createCell(totalLabelStartCol);
-        bottomLabelCell.setCellValue("Total");
-        bottomLabelCell.setCellStyle(headerStyle);
-        consolidatedSheet.addMergedRegion(new CellRangeAddress(
-                bottomTotalRow.getRowNum(),
-                bottomTotalRow.getRowNum(),
-                totalLabelStartCol,
-                totalLabelEndCol
-        ));
-
-        Cell totalHoursCell = bottomTotalRow.createCell(hoursCol);
-        totalHoursCell.setCellFormula(hoursFormula.toString());
-        totalHoursCell.setCellStyle(headerStyle);
-
-        Cell totalCostCell = bottomTotalRow.createCell(costCol);
-        totalCostCell.setCellFormula(costFormula.toString());
-        totalCostCell.setCellStyle(footerCurrencyStyle);
-
-        consolidatedSheet.createRow(rowIdx++);
-
-        return rowIdx;
-    }
-
-    private void configureConsolidatedSheetLayout(Sheet sheet, int nbrDaysInThisMonth) {
-        sheet.setDisplayGridlines(true);
-        sheet.setColumnWidth(0, 11 * 256);
-        sheet.setColumnWidth(1, 40 * 256);
-        sheet.setColumnWidth(2, 20 * 256);
-        sheet.setColumnWidth(3, 9 * 256);
-        for (int i = 0; i < nbrDaysInThisMonth; i++) {
-            sheet.setColumnWidth(4 + i, 7 * 256);
-        }
-        sheet.setColumnWidth(4 + nbrDaysInThisMonth, 13 * 256);
-        sheet.setColumnWidth(5 + nbrDaysInThisMonth, 13 * 256);
-    }
-
-    private void writeConsolidatedDataRow(
-            Row outputRow,
-            Row sourceRow,
-            CellStyle leftStyle,
-            CellStyle centerStyle,
-            CellStyle currencyStyle,
-            CellStyle categoryStyle,
-            CellStyle dayValueStyle,
-            CellStyle emptyDayStyle,
-            CellStyle vacanceStyle,
-            CellStyle freedayStyle,
-            CellStyle sickLeaveStyle,
-            CellStyle legalAbsenceStyle,
-            int transformedHoursCol,
-            int transformedCostCol,
-            int nbrDaysInThisMonth,
-            int firstDayCol,
-            int hoursCol,
-            int costCol
-    ) {
+    private void writeDataRow(Row outputRow, Row sourceRow, MonthReportStyle style, boolean zebra, YearMonth yearMonth,
+                              int transformedHoursCol, int nbrDays, int firstDayCol, int costCol) {
+        int hoursCol = firstDayCol + nbrDays;
         Cell emplCell = outputRow.createCell(0);
         Cell srcEmp = sourceRow.getCell(0);
         if (srcEmp != null && srcEmp.getCellType() == CellType.NUMERIC) {
             emplCell.setCellValue(srcEmp.getNumericCellValue());
         }
-        emplCell.setCellStyle(centerStyle);
+        emplCell.setCellStyle(style.center(zebra));
 
         Cell personCell = outputRow.createCell(1);
         personCell.setCellValue(sourceRow.getCell(1) != null ? sourceRow.getCell(1).toString() : "");
-        personCell.setCellStyle(leftStyle);
+        personCell.setCellStyle(style.text(zebra));
 
         Cell categoryCell = outputRow.createCell(2);
         categoryCell.setCellValue(sourceRow.getCell(2) != null ? sourceRow.getCell(2).toString() : "");
-        categoryCell.setCellStyle(categoryStyle);
+        categoryCell.setCellStyle(style.category(zebra));
 
         double rate = getNumericCellValue(sourceRow.getCell(3));
         Cell rateCell = outputRow.createCell(3);
         if (rate != 0) {
             rateCell.setCellValue(Helper.round(rate));
-        } else {
-            rateCell.setCellValue("");
         }
-        rateCell.setCellStyle(currencyStyle);
+        rateCell.setCellStyle(style.currency(zebra));
 
-        boolean adjustmentLike = isAdjustmentLike(sourceRow);
-        for (int dayOffset = 0; dayOffset < nbrDaysInThisMonth; dayOffset++) {
-            Cell sourceDayCell = sourceRow.getCell(4 + dayOffset);
-            Cell targetDayCell = outputRow.createCell(firstDayCol + dayOffset);
-            styleDayCell(targetDayCell, sourceDayCell, adjustmentLike, centerStyle, dayValueStyle, emptyDayStyle, vacanceStyle, freedayStyle, sickLeaveStyle, legalAbsenceStyle);
+        for (int day = 1; day <= nbrDays; day++) {
+            Cell target = outputRow.createCell(firstDayCol + day - 1);
+            writeDayCell(target, sourceRow.getCell(4 + day - 1), style, zebra, MonthReportStyle.isWeekend(yearMonth, day));
         }
 
-        double hours = getWorkingHoursFromTransformedRow(sourceRow, transformedHoursCol, nbrDaysInThisMonth);
+        double hours = getWorkingHoursFromTransformedRow(sourceRow, transformedHoursCol, nbrDays);
         Cell hoursCell = outputRow.createCell(hoursCol);
         hoursCell.setCellValue(hours);
-        hoursCell.setCellStyle(centerStyle);
+        hoursCell.setCellStyle(style.center(zebra));
 
         Cell costCell = outputRow.createCell(costCol);
-        costCell.setCellValue(getCostFromTransformedRow(sourceRow, transformedCostCol, rate, hours));
-        costCell.setCellStyle(currencyStyle);
+        costCell.setCellValue(getCostFromTransformedRow(sourceRow, transformedHoursCol + 1, rate, hours));
+        costCell.setCellStyle(style.currency(zebra));
     }
 
-    private void styleDayCell(
-            Cell targetDayCell,
-            Cell sourceDayCell,
-            boolean adjustmentLike,
-            CellStyle centerStyle,
-            CellStyle dayValueStyle,
-            CellStyle emptyDayStyle,
-            CellStyle vacanceStyle,
-            CellStyle freedayStyle,
-            CellStyle sickLeaveStyle,
-            CellStyle legalAbsenceStyle
-    ) {
-        if (sourceDayCell == null || sourceDayCell.getCellType() == CellType.BLANK) {
-            targetDayCell.setCellStyle(adjustmentLike ? centerStyle : emptyDayStyle);
-            return;
-        }
-
-        if (sourceDayCell.getCellType() == CellType.NUMERIC) {
-            targetDayCell.setCellValue(sourceDayCell.getNumericCellValue());
-            targetDayCell.setCellStyle(dayValueStyle);
-            return;
-        }
-
-        if (sourceDayCell.getCellType() == CellType.FORMULA) {
-            FormulaEvaluator evaluator = sourceDayCell.getSheet().getWorkbook().getCreationHelper().createFormulaEvaluator();
-            CellValue evaluated = evaluator.evaluate(sourceDayCell);
-            if (evaluated != null && evaluated.getCellType() == CellType.NUMERIC) {
-                targetDayCell.setCellValue(Helper.round(evaluated.getNumberValue()));
-                targetDayCell.setCellStyle(dayValueStyle);
-                return;
-            }
-            if (evaluated != null && evaluated.getCellType() == CellType.STRING) {
-                applyDayStringStyle(targetDayCell, evaluated.getStringValue(), centerStyle, dayValueStyle, emptyDayStyle, vacanceStyle, freedayStyle, sickLeaveStyle, legalAbsenceStyle, adjustmentLike);
-                return;
-            }
-        }
-
-        applyDayStringStyle(targetDayCell, sourceDayCell.toString(), centerStyle, dayValueStyle, emptyDayStyle, vacanceStyle, freedayStyle, sickLeaveStyle, legalAbsenceStyle, adjustmentLike);
-    }
-
-    private void applyDayStringStyle(
-            Cell targetDayCell,
-            String value,
-            CellStyle centerStyle,
-            CellStyle dayValueStyle,
-            CellStyle emptyDayStyle,
-            CellStyle vacanceStyle,
-            CellStyle freedayStyle,
-            CellStyle sickLeaveStyle,
-            CellStyle legalAbsenceStyle,
-            boolean adjustmentLike
-    ) {
-        String normalized = value == null ? "" : value.trim().toUpperCase();
-        targetDayCell.setCellValue(value == null ? "" : value);
-        switch (normalized) {
-            case "V":
-                targetDayCell.setCellStyle(vacanceStyle);
-                break;
-            case "F":
-                targetDayCell.setCellStyle(freedayStyle);
-                break;
-            case "S":
-                targetDayCell.setCellStyle(sickLeaveStyle);
-                break;
-            case "A":
-                targetDayCell.setCellStyle(legalAbsenceStyle);
-                break;
-            default:
-                if (normalized.isEmpty()) {
-                    targetDayCell.setCellStyle(adjustmentLike ? centerStyle : emptyDayStyle);
-                } else if (isNumericText(normalized)) {
-                    targetDayCell.setCellValue(Double.parseDouble(normalized));
-                    targetDayCell.setCellStyle(dayValueStyle);
-                } else {
-                    targetDayCell.setCellStyle(adjustmentLike ? centerStyle : emptyDayStyle);
+    /** Copies a day: hours as a number, or a letter (F, V, S, A) with its colour; weekends are grey. */
+    private void writeDayCell(Cell target, Cell source, MonthReportStyle style, boolean zebra, boolean weekend) {
+        String text = "";
+        if (source != null) {
+            CellType type = source.getCellType();
+            if (type == CellType.FORMULA) {
+                CellValue evaluated = source.getSheet().getWorkbook().getCreationHelper().createFormulaEvaluator().evaluate(source);
+                if (evaluated != null && evaluated.getCellType() == CellType.NUMERIC) {
+                    target.setCellValue(Helper.round(evaluated.getNumberValue()));
+                    target.setCellStyle(style.dayFor("", weekend, zebra));
+                    return;
                 }
-                break;
+                text = evaluated != null && evaluated.getCellType() == CellType.STRING ? evaluated.getStringValue() : "";
+            } else if (type == CellType.NUMERIC) {
+                target.setCellValue(source.getNumericCellValue());
+                target.setCellStyle(style.dayFor("", weekend, zebra));
+                return;
+            } else if (type != CellType.BLANK) {
+                text = source.toString();
+            }
         }
+        String trimmed = text.trim();
+        if (isNumericText(trimmed)) {
+            target.setCellValue(Double.parseDouble(trimmed));
+        } else if (!trimmed.isEmpty() && "FVSA".contains(trimmed.toUpperCase()) && trimmed.length() == 1) {
+            target.setCellValue(trimmed.toUpperCase());
+        }
+        target.setCellStyle(style.dayFor(trimmed, weekend, zebra));
     }
 
     private boolean isAdjustmentLike(Row sourceRow) {

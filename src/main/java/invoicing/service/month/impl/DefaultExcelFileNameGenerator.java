@@ -19,4 +19,10 @@ public class DefaultExcelFileNameGenerator implements ExcelFileNameGenerator {
         String monthStr = months.stream().collect(Collectors.joining("_"));
         return directory + File.separator + monthStr + "_" + serviceTeam + ".xlsx";
     }
+
+    @Override
+    public String generateProjectFileName(String serviceTeam, String monthYear, String directory) {
+        String safeName = serviceTeam.replaceAll("[\\\\/:*?\"<>|]", "_").trim();
+        return directory + File.separator + safeName + " " + monthYear + ".xlsx";
+    }
 }

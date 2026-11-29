@@ -1,6 +1,8 @@
 package invoicing.service.month;
 
+import invoicing.Helper.BankHolidays;
 import invoicing.Helper.Helper;
+import invoicing.Helper.MonthReportStyle;
 import invoicing.service.month.impl.DefaultDateProvider;
 import invoicing.service.month.impl.DefaultExcelFileNameGenerator;
 import invoicing.service.month.impl.DefaultExcelReader;
@@ -150,6 +152,11 @@ public class ExecuteService {
                 return;
             }
 
+            // "January 2027": the first month of the data, named like the Rate, EXT and ITALY reports.
+            int firstMonthNumber = getMonthNumber(availableMonths.get(0).monthNameSpa, currentDate.getMonthValue());
+            String firstMonthLabel = availableMonths.get(0).monthNameEng + " "
+                    + BankHolidays.yearClosestToToday(firstMonthNumber);
+
             for (String serviceTeam : serviceTeamNames) {
                 List<String> monthNames = new ArrayList<>();
                 for (MonthSpec month : availableMonths) {
@@ -169,10 +176,7 @@ public class ExecuteService {
                         );
                     }
 
-                    List<String> spanishMonths = availableMonths.stream()
-                            .map(m -> m.monthNameSpa)
-                            .collect(java.util.stream.Collectors.toList());
-                    String outputFileName = fileNameGenerator.generateOutputFileName(spanishMonths, serviceTeam, outputDirectory);
+                    String outputFileName = fileNameGenerator.generateProjectFileName(serviceTeam, firstMonthLabel, outputDirectory);
                     Helper.writeWorkbook(outputWorkbook, outputFileName);
                 }
             }
@@ -238,47 +242,12 @@ public class ExecuteService {
                         currentRow += 1;
                         Row grandTotalRow = monthSheet.createRow(currentRow);
 
-                        CellStyle headerStyle = Helper.getHeaderStyle(consolidatedWorkbook);
-                        CellStyle footerCurrencyStyle = Helper.getFooterCurrencyStyle(consolidatedWorkbook);
+                        MonthReportStyle style = MonthReportStyle.of(consolidatedWorkbook);
                         int hoursCol = monthHoursColIndex.get(month.monthNameSpa);
                         int costCol = monthCostColIndex.get(month.monthNameSpa);
                         String hoursColLetter = Helper.getColumnLetter(hoursCol);
                         String costColLetter = Helper.getColumnLetter(costCol);
-
-                        int grandLabelStartCol = Math.max(2, hoursCol - 2);
-                        int grandLabelEndCol = Math.max(grandLabelStartCol, hoursCol - 1);
-                        Cell labelCell = grandTotalRow.createCell(grandLabelStartCol);
-                        labelCell.setCellValue("GRAND TOTAL (ALL PROJECTS)");
-                        labelCell.setCellStyle(headerStyle);
-                        monthSheet.addMergedRegion(new CellRangeAddress(
-                                currentRow,
-                                currentRow,
-                                grandLabelStartCol,
-                                grandLabelEndCol
-                        ));
-
-                        StringJoiner hoursFormula = new StringJoiner("+");
-                        for (Integer rowIdx : hoursRows) {
-                            hoursFormula.add(hoursColLetter + (rowIdx + 1));
-                        }
-
-                        Cell grandHoursCell = grandTotalRow.createCell(hoursCol);
-                        grandHoursCell.setCellFormula(hoursFormula.toString());
-                        grandHoursCell.setCellStyle(headerStyle);
-
-                        StringJoiner costFormula = new StringJoiner("+");
-                        for (Integer rowIdx : costRows) {
-                            costFormula.add(costColLetter + (rowIdx + 1));
-                        }
-
-                        Cell grandCostCell = grandTotalRow.createCell(costCol);
-                        grandCostCell.setCellFormula(costFormula.toString());
-                        grandCostCell.setCellStyle(footerCurrencyStyle);
-                    }
-
-                    int lastCol = monthCostColIndex.get(month.monthNameSpa);
-                    for (int col = 0; col <= lastCol; col++) {
-                        monthSheet.autoSizeColumn(col);
+                        writeGrandTotalRow(monthSheet, grandTotalRow, style, hoursCol, costCol, hoursColLetter, hoursRows, costColLetter, costRows);
                     }
                 }
 
@@ -288,6 +257,34 @@ public class ExecuteService {
         } catch (IOException e) {
             log(logger, "I/O error while processing file '" + file.getName() + "': " + e.getMessage());
         }
+    }
+
+    /** The all-projects total line: navy, label spanning the day columns, hours and cost as sums of the project totals. */
+    private void writeGrandTotalRow(Sheet sheet, Row row, MonthReportStyle style, int hoursCol, int costCol,
+                                    String hoursLetter, List<Integer> hoursRows, String costLetter, List<Integer> costRows) {
+        row.setHeightInPoints(22f);
+        int labelStart = 4;
+        for (int c = labelStart; c < hoursCol; c++) {
+            row.createCell(c).setCellStyle(style.grand());
+        }
+        row.getCell(labelStart).setCellValue("GRAND TOTAL (ALL PROJECTS)");
+        sheet.addMergedRegion(new CellRangeAddress(row.getRowNum(), row.getRowNum(), labelStart, hoursCol - 1));
+
+        StringJoiner hoursFormula = new StringJoiner("+");
+        for (Integer rowIdx : hoursRows) {
+            hoursFormula.add(hoursLetter + (rowIdx + 1));
+        }
+        Cell hours = row.createCell(hoursCol);
+        hours.setCellFormula(hoursFormula.toString());
+        hours.setCellStyle(style.grandNumber());
+
+        StringJoiner costFormula = new StringJoiner("+");
+        for (Integer rowIdx : costRows) {
+            costFormula.add(costLetter + (rowIdx + 1));
+        }
+        Cell cost = row.createCell(costCol);
+        cost.setCellFormula(costFormula.toString());
+        cost.setCellStyle(style.grandCurrency());
     }
 
     private String toEnglishMonthName(String monthNameSpa) {

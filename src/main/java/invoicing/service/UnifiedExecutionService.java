@@ -1,6 +1,7 @@
 package invoicing.service;
 
 import invoicing.Helper.Helper;
+import invoicing.Helper.MonthReportStyle;
 import invoicing.Helper.RatesFile;
 import invoicing.Helper.ReferenceData;
 import invoicing.entities.ServiceTeam;
@@ -39,6 +40,8 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -47,7 +50,7 @@ import java.util.Map;
 import java.util.Set;
 
 public class UnifiedExecutionService {
-    private static final int MERGED_FILE_SEPARATOR_ROWS = 3;
+    private static final int MERGED_FILE_SEPARATOR_ROWS = 1;
 
     public interface Listener {
         void log(String message);
@@ -445,21 +448,6 @@ public class UnifiedExecutionService {
         Arrays.sort(consolidatedFiles, Comparator.comparing(File::getName));
 
         try (Workbook mergedWorkbook = new XSSFWorkbook()) {
-            CellStyle headerStyle = Helper.getHeaderStyle(mergedWorkbook);
-            CellStyle projectBandStyle = Helper.getProjectBandStyle(mergedWorkbook);
-            CellStyle footerCurrencyStyle = Helper.getFooterCurrencyStyle(mergedWorkbook);
-            CellStyle leftStyle = Helper.getLeftStandardStyle(mergedWorkbook);
-            CellStyle centerStyle = Helper.getCenterStandardStyle(mergedWorkbook);
-            CellStyle currencyStyle = Helper.getCurrencyStyle(mergedWorkbook);
-            CellStyle categoryStyle = Helper.getCategoryStyle(mergedWorkbook);
-            CellStyle dayValueStyle = Helper.getDayValueStyle(mergedWorkbook);
-            CellStyle emptyDayStyle = Helper.getEmptyDayStyle(mergedWorkbook);
-            CellStyle dateStyle = Helper.getDateStyle(mergedWorkbook);
-            CellStyle vacanceStyle = Helper.getVacanceStyle(mergedWorkbook);
-            CellStyle freedayStyle = Helper.getFreedayStyle(mergedWorkbook);
-            CellStyle sickLeaveStyle = Helper.getSickLeaveStyle(mergedWorkbook);
-            CellStyle legalAbsenceStyle = Helper.getLegalAbsenceStyle(mergedWorkbook);
-
             Map<String, Sheet> targetSheets = new LinkedHashMap<>();
             Map<String, Integer> sheetRowIndex = new LinkedHashMap<>();
             Map<String, Double> sheetHoursTotal = new LinkedHashMap<>();
@@ -468,6 +456,7 @@ public class UnifiedExecutionService {
             Map<String, Integer> sheetHoursCol = new LinkedHashMap<>();
             Map<String, Integer> sheetCostCol = new LinkedHashMap<>();
             Map<String, Integer> sheetMaxCol = new LinkedHashMap<>();
+            Set<String> widthsCopied = new HashSet<>();
 
             for (File file : consolidatedFiles) {
                 try (Workbook sourceWorkbook = WorkbookFactory.create(file)) {
@@ -487,6 +476,8 @@ public class UnifiedExecutionService {
                     }
 
                     FormulaEvaluator evaluator = sourceWorkbook.getCreationHelper().createFormulaEvaluator();
+                    // Each source style is copied once into the ITALY workbook, so the report looks like the source files.
+                    Map<Short, CellStyle> styleCopies = new HashMap<>();
                     for (Sheet sourceSheet : sourceSheets) {
                         String sheetKey = sourceSheet.getSheetName();
                         Sheet mergedSheet = targetSheets.get(sheetKey);
@@ -509,6 +500,7 @@ public class UnifiedExecutionService {
                         int activeCostCol = sheetCostCol.get(sheetKey);
                         int activeMaxCol = sheetMaxCol.get(sheetKey);
 
+                        boolean firstForSheet = mergedRowIndex == 0;
                         double runningHours = sheetHoursTotal.get(sheetKey);
                         double runningCost = sheetCostTotal.get(sheetKey);
 
@@ -539,7 +531,16 @@ public class UnifiedExecutionService {
                                 continue;
                             }
 
+                            String firstCell = getStringCellValue(sourceRow.getCell(0), evaluator).trim();
+                            boolean titleOrLegend = firstCell.startsWith(MonthReportStyle.TITLE_PREFIX)
+                                    || firstCell.equals(MonthReportStyle.LEGEND_LABEL);
+                            if (titleOrLegend && !firstForSheet) {
+                                // The title and legend are written once, at the top, from the first file.
+                                continue;
+                            }
+
                             Row targetRow = mergedSheet.createRow(mergedRowIndex++);
+                            targetRow.setHeight(sourceRow.getHeight());
                             short lastCellNum = sourceRow.getLastCellNum();
                             if (lastCellNum <= 0) {
                                 continue;
@@ -552,43 +553,29 @@ public class UnifiedExecutionService {
                                 }
                                 Cell targetCell = targetRow.createCell(c);
                                 copyCellValue(sourceCell, targetCell, evaluator);
+                                targetCell.setCellStyle(styleCopies.computeIfAbsent(sourceCell.getCellStyle().getIndex(), idx -> {
+                                    CellStyle copy = mergedWorkbook.createCellStyle();
+                                    copy.cloneStyleFrom(sourceCell.getCellStyle());
+                                    return copy;
+                                }));
                             }
 
                             if (lastCellNum - 1 > activeMaxCol) {
                                 activeMaxCol = lastCellNum - 1;
                             }
 
-                            applyMergedRowStyle(
-                                    targetRow,
-                                    sourceRow,
-                                    evaluator,
-                                    projectBandStyle,
-                                    headerStyle,
-                                    footerCurrencyStyle,
-                                    leftStyle,
-                                    centerStyle,
-                                    currencyStyle,
-                                    categoryStyle,
-                                    dayValueStyle,
-                                    emptyDayStyle,
-                                    dateStyle,
-                                    vacanceStyle,
-                                    freedayStyle,
-                                    sickLeaveStyle,
-                                    legalAbsenceStyle,
-                                    activeRateCol,
-                                    activeHoursCol,
-                                    activeCostCol,
-                                    activeMaxCol
-                            );
+                            for (CellRangeAddress region : sourceSheet.getMergedRegions()) {
+                                if (region.getFirstRow() == r && region.getLastRow() == r) {
+                                    mergedSheet.addMergedRegion(new CellRangeAddress(targetRow.getRowNum(), targetRow.getRowNum(),
+                                            region.getFirstColumn(), region.getLastColumn()));
+                                }
+                            }
+                        }
 
-                            if (isProjectBandRow(sourceRow, evaluator)) {
-                                mergedSheet.addMergedRegion(new CellRangeAddress(
-                                        targetRow.getRowNum(),
-                                        targetRow.getRowNum(),
-                                        0,
-                                        2
-                                ));
+                        if (!widthsCopied.contains(sheetKey)) {
+                            widthsCopied.add(sheetKey);
+                            for (int c = 0; c <= activeMaxCol; c++) {
+                                mergedSheet.setColumnWidth(c, sourceSheet.getColumnWidth(c));
                             }
                         }
 
@@ -622,47 +609,30 @@ public class UnifiedExecutionService {
 
                 if (allProjectsHours != 0 || allProjectsCost != 0) {
                     mergedRowIndex++;
+                    MonthReportStyle style = MonthReportStyle.of(mergedWorkbook);
                     Row grandTotalRow = mergedSheet.createRow(mergedRowIndex);
-
-                    int grandLabelStartCol = Math.max(2, hoursCol - 2);
-                    int grandLabelEndCol = Math.max(grandLabelStartCol, hoursCol - 1);
-                    Cell labelCell = grandTotalRow.createCell(grandLabelStartCol);
-                    labelCell.setCellValue("GRAND TOTAL (ALL PROJECTS)");
-                    labelCell.setCellStyle(headerStyle);
-                    mergedSheet.addMergedRegion(new CellRangeAddress(
-                            grandTotalRow.getRowNum(),
-                            grandTotalRow.getRowNum(),
-                            grandLabelStartCol,
-                            grandLabelEndCol
-                    ));
+                    grandTotalRow.setHeightInPoints(22f);
+                    int labelStart = Math.min(4, hoursCol - 1);
+                    for (int c = labelStart; c < hoursCol; c++) {
+                        grandTotalRow.createCell(c).setCellStyle(style.grand());
+                    }
+                    grandTotalRow.getCell(labelStart).setCellValue("GRAND TOTAL (ALL PROJECTS)");
+                    if (hoursCol - 1 > labelStart) {
+                        mergedSheet.addMergedRegion(new CellRangeAddress(
+                                grandTotalRow.getRowNum(), grandTotalRow.getRowNum(), labelStart, hoursCol - 1));
+                    }
 
                     Cell hoursCell = grandTotalRow.createCell(hoursCol);
                     hoursCell.setCellValue(Helper.round(allProjectsHours));
-                    hoursCell.setCellStyle(headerStyle);
+                    hoursCell.setCellStyle(style.grandNumber());
 
                     Cell costCell = grandTotalRow.createCell(costCol);
                     costCell.setCellValue(Helper.round(allProjectsCost));
-                    costCell.setCellStyle(footerCurrencyStyle);
+                    costCell.setCellStyle(style.grandCurrency());
                 }
 
-                for (int i = 0; i <= maxCol; i++) {
-                    if (i == 0) {
-                        mergedSheet.setColumnWidth(i, 11 * 256);
-                    } else if (i == 1) {
-                        mergedSheet.setColumnWidth(i, 40 * 256);
-                    } else if (i == 2) {
-                        mergedSheet.setColumnWidth(i, 20 * 256);
-                    } else if (i == rateCol) {
-                        mergedSheet.setColumnWidth(i, 9 * 256);
-                    } else if (i > rateCol && i < hoursCol) {
-                        mergedSheet.setColumnWidth(i, 7 * 256);
-                    } else if (i == hoursCol || i == costCol) {
-                        mergedSheet.setColumnWidth(i, 13 * 256);
-                    } else {
-                        mergedSheet.autoSizeColumn(i);
-                    }
-                }
-                mergedSheet.setDisplayGridlines(true);
+                mergedSheet.setDisplayGridlines(false);
+                mergedSheet.createFreezePane(4, 0);
             }
 
             try (FileOutputStream fos = new FileOutputStream(mergedFile)) {
@@ -679,137 +649,6 @@ public class UnifiedExecutionService {
             return true;
         } catch (Exception e) {
             listener.log("  ! Month Merge Failed: " + e.getMessage());
-            return false;
-        }
-    }
-
-    private void applyMergedRowStyle(Row targetRow, Row sourceRow, FormulaEvaluator evaluator,
-                                     CellStyle projectBandStyle, CellStyle headerStyle, CellStyle footerCurrencyStyle,
-                                     CellStyle leftStyle, CellStyle centerStyle, CellStyle currencyStyle,
-                                     CellStyle categoryStyle, CellStyle dayValueStyle, CellStyle emptyDayStyle, CellStyle dateStyle,
-                                     CellStyle vacanceStyle, CellStyle freedayStyle, CellStyle sickLeaveStyle, CellStyle legalAbsenceStyle,
-                                     int rateCol, int hoursCol, int costCol, int maxCol) {
-        boolean projectRow = isProjectBandRow(sourceRow, evaluator);
-        boolean headerRow = rowContainsToken(sourceRow, evaluator, "empl");
-        boolean totalRow = rowContainsToken(sourceRow, evaluator, "total");
-        boolean adjustmentLike = isAdjustmentLike(sourceRow);
-
-        for (int c = 0; c <= maxCol; c++) {
-            Cell cell = targetRow.getCell(c);
-            if (cell == null) {
-                cell = targetRow.createCell(c);
-            }
-
-            if (projectRow) {
-                if (c <= 2) {
-                    cell.setCellStyle(projectBandStyle);
-                }
-                continue;
-            }
-
-            if (headerRow) {
-                if (c > rateCol && c < hoursCol) {
-                    cell.setCellStyle(dateStyle);
-                } else {
-                    cell.setCellStyle(headerStyle);
-                }
-                continue;
-            }
-
-            if (totalRow) {
-                int totalLabelStartCol = Math.max(2, hoursCol - 2);
-                if (c < totalLabelStartCol) {
-                    cell.setCellStyle(centerStyle);
-                } else if (c == costCol) {
-                    cell.setCellStyle(footerCurrencyStyle);
-                } else {
-                    cell.setCellStyle(headerStyle);
-                }
-                continue;
-            }
-
-            if (c == 0) {
-                cell.setCellStyle(centerStyle);
-            } else if (c == 1) {
-                cell.setCellStyle(leftStyle);
-            } else if (c == 2) {
-                cell.setCellStyle(categoryStyle);
-            } else if (c == rateCol || c == costCol) {
-                cell.setCellStyle(currencyStyle);
-            } else if (c == hoursCol) {
-                cell.setCellStyle(centerStyle);
-            } else if (c > rateCol && c < hoursCol) {
-                applyMergedDayStyle(cell, adjustmentLike, centerStyle, dayValueStyle, emptyDayStyle, vacanceStyle, freedayStyle, sickLeaveStyle, legalAbsenceStyle);
-                if (cell.getCellType() == CellType.NUMERIC) {
-                    cell.setCellStyle(dayValueStyle);
-                }
-            } else {
-                cell.setCellStyle(centerStyle);
-            }
-        }
-    }
-
-    private void applyMergedDayStyle(Cell cell, boolean adjustmentLike,
-                                     CellStyle centerStyle, CellStyle dayValueStyle, CellStyle emptyDayStyle,
-                                     CellStyle vacanceStyle, CellStyle freedayStyle,
-                                     CellStyle sickLeaveStyle, CellStyle legalAbsenceStyle) {
-        String value = cell == null ? "" : cell.toString();
-        String normalized = value.trim().toUpperCase(Locale.ROOT);
-        switch (normalized) {
-            case "V":
-                cell.setCellStyle(vacanceStyle);
-                break;
-            case "F":
-                cell.setCellStyle(freedayStyle);
-                break;
-            case "S":
-                cell.setCellStyle(sickLeaveStyle);
-                break;
-            case "A":
-                cell.setCellStyle(legalAbsenceStyle);
-                break;
-            default:
-                if (normalized.isEmpty()) {
-                    cell.setCellStyle(adjustmentLike ? centerStyle : emptyDayStyle);
-                } else if (isNumericText(normalized)) {
-                    cell.setCellValue(Double.parseDouble(normalized));
-                    cell.setCellStyle(dayValueStyle);
-                } else {
-                    cell.setCellStyle(adjustmentLike ? centerStyle : emptyDayStyle);
-                }
-                break;
-        }
-    }
-
-    private boolean isProjectBandRow(Row row, FormulaEvaluator evaluator) {
-        if (row == null || isHeaderRow(row, evaluator) || isGrandTotalRow(row, evaluator)) {
-            return false;
-        }
-
-        String firstCell = getStringCellValue(row.getCell(0), evaluator).trim();
-        if (firstCell.isEmpty()) {
-            return false;
-        }
-
-        String secondCell = getStringCellValue(row.getCell(1), evaluator).trim();
-        String thirdCell = getStringCellValue(row.getCell(2), evaluator).trim();
-        String fourthCell = getStringCellValue(row.getCell(3), evaluator).trim();
-        return secondCell.isEmpty() && thirdCell.isEmpty() && fourthCell.isEmpty();
-    }
-
-    private boolean isAdjustmentLike(Row row) {
-        Cell employeeCell = row.getCell(0);
-        Cell categoryCell = row.getCell(2);
-        boolean hasEmployeeId = employeeCell != null && employeeCell.getCellType() == CellType.NUMERIC;
-        boolean hasCategory = categoryCell != null && !categoryCell.toString().trim().isEmpty();
-        return !hasEmployeeId && !hasCategory;
-    }
-
-    private boolean isNumericText(String value) {
-        try {
-            Double.parseDouble(value);
-            return true;
-        } catch (NumberFormatException ex) {
             return false;
         }
     }

@@ -23,14 +23,14 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * Reference data from Rates.xlsx:
+ * Reference data from Settings.xlsx:
  * - Rate sheet: A = Group ID, B = rate.
  * - Teams sheet: A = Employee ID, B = full name, C = Group ID.
  */
 public class ReferenceData {
     /** Reference workbook with the Rate, Teams and Projects sheets. */
-    public static final String RESOURCE_FILE = RatesFile.NAME;
-    private static final String RATE_SHEET_NAME = "Rate";
+    public static final String RESOURCE_FILE = SettingsFile.NAME;
+    private static final String RATE_SHEET_NAME = SettingsFile.RATE_SHEET;
 
     private final Map<String, BigDecimal> groupToRate = new LinkedHashMap<>();
     private final Map<BigDecimal, List<String>> groupsByRate = new HashMap<>();
@@ -56,7 +56,7 @@ public class ReferenceData {
                     }
                 }
             }
-            loadTeams(wb.getSheet(RatesFile.TEAMS_SHEET));
+            loadTeams(wb.getSheet(SettingsFile.TEAMS_SHEET));
         }
     }
 

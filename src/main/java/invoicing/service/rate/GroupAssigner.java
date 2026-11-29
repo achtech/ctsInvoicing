@@ -1,6 +1,6 @@
 package invoicing.service.rate;
 
-import invoicing.Helper.RatesFile;
+import invoicing.Helper.SettingsFile;
 import invoicing.Helper.ReferenceData;
 
 import java.math.BigDecimal;
@@ -26,7 +26,7 @@ import java.util.function.Consumer;
  *   - employee not in the Teams sheet: the only group with the invoiced rate, or the user is asked when several
  *     groups share it (or none has it); the employee is added to the Teams sheet.
  *   All the questions are asked at once, through {@link GroupChooser}.
- *   Changes are collected in {@link #getTeamChanges()} so they can be saved to Rates.xlsx.
+ *   Changes are collected in {@link #getTeamChanges()} so they can be saved to Settings.xlsx.
  * - Adjustment lines (no employee number): the employee is found from the name at the start of column B
  *   ("Hamza El Kessire (14.01€): Oncall Oct'26"). If no single employee matches, the group comes from the rate.
  */
@@ -62,7 +62,7 @@ public class GroupAssigner {
     private final ReferenceData referenceData;
     private final GroupChooser chooser;
     private final Consumer<String> log;
-    private final Map<String, RatesFile.TeamMember> teamChanges = new LinkedHashMap<>();
+    private final Map<String, SettingsFile.TeamMember> teamChanges = new LinkedHashMap<>();
     private final Map<String, String> groupByEmployeeThisRun = new HashMap<>();
 
     public GroupAssigner(ReferenceData referenceData, GroupChooser chooser, Consumer<String> log) {
@@ -149,8 +149,8 @@ public class GroupAssigner {
         }
     }
 
-    /** Employees added to or changed in the Teams sheet during this run; to be saved in Rates.xlsx. */
-    public List<RatesFile.TeamMember> getTeamChanges() {
+    /** Employees added to or changed in the Teams sheet during this run; to be saved in Settings.xlsx. */
+    public List<SettingsFile.TeamMember> getTeamChanges() {
         return new ArrayList<>(teamChanges.values());
     }
 
@@ -223,7 +223,7 @@ public class GroupAssigner {
 
     private void recordChange(String employee, String name, String group) {
         referenceData.putTeamMember(employee, name, group);
-        teamChanges.put(employee, new RatesFile.TeamMember(employee, name, group));
+        teamChanges.put(employee, new SettingsFile.TeamMember(employee, name, group));
     }
 
     /** The only candidate, or the only candidate of the same family ("APP-DEV-6" → "APP-DEV-7"); otherwise null. */

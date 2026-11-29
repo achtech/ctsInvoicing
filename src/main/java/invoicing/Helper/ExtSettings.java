@@ -1,5 +1,6 @@
 package invoicing.Helper;
 
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -14,12 +15,13 @@ import java.util.Map;
 import java.util.TreeSet;
 
 /**
- * User settings of the EXT module, saved under ~/.ctsinvoicing so they survive
- * between runs and JAR upgrades:
+ * Settings of the EXT module, saved in the shared Settings.xlsx workbook so everyone who pulls
+ * the repository gets them:
  * <ul>
- *     <li>ext-mappings.csv: saved Project Client / Project EXT / Descr EXT per project found in the data</li>
- *     <li>management.txt: people excluded from the FTE count (one name per line)</li>
+ *     <li>sheet Saved EXT: saved Project Client / Project EXT / Descr EXT per project found in the data</li>
+ *     <li>sheet Management FTE: people excluded from the FTE count (one name per row)</li>
  * </ul>
+ * Older versions kept them in ~/.ctsinvoicing; {@link SettingsMigration} copies those entries once.
  */
 public class ExtSettings {
 
@@ -29,10 +31,13 @@ public class ExtSettings {
             "Younes Akhrif"
     );
 
-    private static final String MAPPINGS_FILE = "ext-mappings.csv";
-    private static final String MANAGEMENT_FILE = "management.txt";
+    public static final List<String> MAPPING_HEADER = List.of("Name in data", "Project Client", "Project EXT", "Descr EXT");
+    public static final List<String> MANAGEMENT_HEADER = List.of("Name");
+
+    static final String LEGACY_MAPPINGS_FILE = "ext-mappings.csv";
+    static final String LEGACY_MANAGEMENT_FILE = "management.txt";
     private static final String SEP = ";";
-    private static final String HEADER = "Name in data;Project Client;Project EXT;Descr EXT";
+    private static final String LEGACY_HEADER = String.join(SEP, MAPPING_HEADER);
 
     /** One saved EXT mapping. The key is the project name as it appears in the data. */
     public static class ExtMapping {
@@ -61,67 +66,70 @@ public class ExtSettings {
         public boolean isComplete() {
             return !projectExt.isEmpty() && !"Pending".equalsIgnoreCase(projectExt) && !descrExt.isEmpty();
         }
+
+        List<String> toRow() {
+            return List.of(sourceName, projectClient, projectExt, descrExt);
+        }
     }
 
-    private final Path folder;
-
-    public ExtSettings() {
-        this(Path.of(System.getProperty("user.home", "."), ".ctsinvoicing"));
-    }
-
-    public ExtSettings(Path folder) {
-        this.folder = folder;
-    }
-
-    public Path getFolder() {
-        return folder;
+    /** Where the settings are saved, for messages. */
+    public File getLocation() {
+        return SettingsFile.editableFile();
     }
 
     // ---------------------------------------------------------------------
     // EXT mappings
     // ---------------------------------------------------------------------
 
-    /** Saved mappings, keyed by {@link #key(String)} of the name in the data, in file order. */
+    /** Saved mappings, keyed by {@link #key(String)} of the name in the data, in sheet order. */
     public Map<String, ExtMapping> loadMappings() {
+        List<List<String>> rows = SettingsFile.readRows(SettingsFile.SAVED_EXT_SHEET);
+        return rows == null ? new LinkedHashMap<>() : mappingsFromRows(rows);
+    }
+
+    static Map<String, ExtMapping> mappingsFromRows(List<List<String>> rows) {
         Map<String, ExtMapping> result = new LinkedHashMap<>();
-        Path file = folder.resolve(MAPPINGS_FILE);
-        if (!Files.exists(file)) {
-            return result;
-        }
-        try {
-            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-            for (int i = 0; i < lines.size(); i++) {
-                String line = lines.get(i);
-                if (i == 0 && line.startsWith("﻿")) {
-                    line = line.substring(1);
-                }
-                if (line.isBlank() || (i == 0 && line.equalsIgnoreCase(HEADER))) {
-                    continue;
-                }
-                List<String> cols = parseCsvLine(line);
-                while (cols.size() < 4) cols.add("");
-                ExtMapping m = new ExtMapping(cols.get(0), cols.get(1), cols.get(2), cols.get(3));
-                if (!m.getSourceName().isEmpty()) {
-                    result.put(key(m.getSourceName()), m);
-                }
+        for (List<String> row : rows) {
+            List<String> cols = new ArrayList<>(row);
+            while (cols.size() < 4) cols.add("");
+            ExtMapping m = new ExtMapping(cols.get(0), cols.get(1), cols.get(2), cols.get(3));
+            if (!m.getSourceName().isEmpty()) {
+                result.put(key(m.getSourceName()), m);
             }
-        } catch (IOException e) {
-            System.err.println("Unable to read " + file + ": " + e.getMessage());
         }
         return result;
     }
 
     public void saveMappings(Iterable<ExtMapping> mappings) throws IOException {
-        Files.createDirectories(folder);
-        StringBuilder sb = new StringBuilder("﻿").append(HEADER).append(System.lineSeparator());
+        List<List<String>> rows = mappingRows(mappings);
+        SettingsFile.update(wb -> SettingsFile.writeRows(wb, SettingsFile.SAVED_EXT_SHEET, MAPPING_HEADER, rows));
+    }
+
+    static List<List<String>> mappingRows(Iterable<ExtMapping> mappings) {
+        List<List<String>> rows = new ArrayList<>();
         for (ExtMapping m : mappings) {
-            if (m.getSourceName().isEmpty()) continue;
-            sb.append(csv(m.getSourceName())).append(SEP)
-                    .append(csv(m.getProjectClient())).append(SEP)
-                    .append(csv(m.getProjectExt())).append(SEP)
-                    .append(csv(m.getDescrExt())).append(System.lineSeparator());
+            if (!m.getSourceName().isEmpty()) rows.add(m.toRow());
         }
-        Files.writeString(folder.resolve(MAPPINGS_FILE), sb.toString(), StandardCharsets.UTF_8);
+        return rows;
+    }
+
+    /** Mappings of the former ~/.ctsinvoicing/ext-mappings.csv. */
+    static Map<String, ExtMapping> readLegacyMappings(Path file) throws IOException {
+        Map<String, ExtMapping> result = new LinkedHashMap<>();
+        List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i).replace("\uFEFF", "");
+            if (line.isBlank() || (i == 0 && line.equalsIgnoreCase(LEGACY_HEADER))) {
+                continue;
+            }
+            List<String> cols = parseCsvLine(line);
+            while (cols.size() < 4) cols.add("");
+            ExtMapping m = new ExtMapping(cols.get(0), cols.get(1), cols.get(2), cols.get(3));
+            if (!m.getSourceName().isEmpty()) {
+                result.put(key(m.getSourceName()), m);
+            }
+        }
+        return result;
     }
 
     // ---------------------------------------------------------------------
@@ -129,33 +137,42 @@ public class ExtSettings {
     // ---------------------------------------------------------------------
 
     public List<String> loadManagement() {
-        Path file = folder.resolve(MANAGEMENT_FILE);
-        if (!Files.exists(file)) {
+        List<List<String>> rows = SettingsFile.readRows(SettingsFile.MANAGEMENT_SHEET);
+        if (rows == null) {
             return new ArrayList<>(DEFAULT_MANAGEMENT);
         }
-        try {
-            List<String> names = new ArrayList<>();
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                String name = clean(line.replace("﻿", ""));
-                if (!name.isEmpty() && !name.startsWith("#")) {
-                    names.add(name);
-                }
-            }
-            return names;
-        } catch (IOException e) {
-            System.err.println("Unable to read " + file + ": " + e.getMessage());
-            return new ArrayList<>(DEFAULT_MANAGEMENT);
+        List<String> names = new ArrayList<>();
+        for (List<String> row : rows) {
+            String name = row.isEmpty() ? "" : clean(row.get(0));
+            if (!name.isEmpty()) names.add(name);
         }
+        return names;
     }
 
     public void saveManagement(List<String> names) throws IOException {
-        Files.createDirectories(folder);
-        StringBuilder sb = new StringBuilder();
+        List<List<String>> rows = managementRows(names);
+        SettingsFile.update(wb -> SettingsFile.writeRows(wb, SettingsFile.MANAGEMENT_SHEET, MANAGEMENT_HEADER, rows));
+    }
+
+    static List<List<String>> managementRows(List<String> names) {
+        List<List<String>> rows = new ArrayList<>();
         for (String n : names) {
             String name = clean(n);
-            if (!name.isEmpty()) sb.append(name).append(System.lineSeparator());
+            if (!name.isEmpty()) rows.add(List.of(name));
         }
-        Files.writeString(folder.resolve(MANAGEMENT_FILE), sb.toString(), StandardCharsets.UTF_8);
+        return rows;
+    }
+
+    /** Names of the former ~/.ctsinvoicing/management.txt. */
+    static List<String> readLegacyManagement(Path file) throws IOException {
+        List<String> names = new ArrayList<>();
+        for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+            String name = clean(line.replace("\uFEFF", ""));
+            if (!name.isEmpty() && !name.startsWith("#")) {
+                names.add(name);
+            }
+        }
+        return names;
     }
 
     /**
@@ -189,14 +206,6 @@ public class ExtSettings {
 
     private static String clean(String s) {
         return s == null ? "" : s.replace('\n', ' ').replace('\r', ' ').trim();
-    }
-
-    private static String csv(String value) {
-        String v = value == null ? "" : value;
-        if (v.contains(SEP) || v.contains("\"")) {
-            return "\"" + v.replace("\"", "\"\"") + "\"";
-        }
-        return v;
     }
 
     static List<String> parseCsvLine(String line) {

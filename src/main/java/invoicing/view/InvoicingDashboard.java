@@ -1,6 +1,7 @@
 package invoicing.view;
 
-import invoicing.Helper.RatesFile;
+import invoicing.Helper.SettingsFile;
+import invoicing.Helper.SettingsMigration;
 import invoicing.Helper.ReferenceData;
 import invoicing.service.UnifiedExecutionService;
 import invoicing.service.rate.GroupAssigner;
@@ -415,7 +416,7 @@ public class InvoicingDashboard extends JFrame {
         };
         private int currentModule = -1;
 
-        private final JLabel ratesInfo = mutedLabel("Rates.xlsx");
+        private final JLabel ratesInfo = mutedLabel(SettingsFile.NAME);
 
         private final List<LogEntry> logEntries = new ArrayList<>();
         private final JTextPane logPane = new JTextPane();
@@ -463,7 +464,11 @@ public class InvoicingDashboard extends JFrame {
             add(body, BorderLayout.CENTER);
 
             loadState();
-            refreshRatesInfo();
+            new Thread(() -> {
+                // Settings saved in ~/.ctsinvoicing by older versions are copied once into Settings.xlsx.
+                SettingsMigration.migrate(message -> SwingUtilities.invokeLater(() -> addLog(message)));
+                SwingUtilities.invokeLater(this::refreshRatesInfo);
+            }, "settings-migration").start();
         }
 
         // ------------------------------------------------------------ sections
@@ -481,22 +486,25 @@ public class InvoicingDashboard extends JFrame {
             JPanel right = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
             right.setOpaque(false);
             right.add(ratesInfo);
-            JButton openRates = linkButton("Open Rates.xlsx");
+            JButton openRates = linkButton("Open Settings.xlsx");
             openRates.addActionListener(e -> {
-                File rates = RatesFile.editableFile();
+                File rates = SettingsFile.editableFile();
                 if (!rates.isFile()) {
                     JOptionPane.showMessageDialog(this,
-                            "There's no editable Rates.xlsx yet; the copy inside the application is used.\n"
-                                    + "It's created at " + rates.getAbsolutePath() + " the first time the Teams sheet changes.",
-                            "Rates.xlsx", JOptionPane.INFORMATION_MESSAGE);
+                            "There's no editable Settings.xlsx yet; the copy inside the application is used.\n"
+                                    + "It's created at " + rates.getAbsolutePath() + " the first time a setting is saved.",
+                            SettingsFile.NAME, JOptionPane.INFORMATION_MESSAGE);
                     return;
                 }
                 openFile(this, rates);
             });
             right.add(openRates);
             JButton extSettings = linkButton("Settings");
-            extSettings.setToolTipText("Saved Project EXT / Descr EXT, the management list excluded from FTE, and the bank holidays");
-            extSettings.addActionListener(e -> ExtDialogs.showSettings(this));
+            extSettings.setToolTipText("Every sheet of Settings.xlsx: Rate, Teams, Projects, Saved EXT, Management FTE and Bank Holidays");
+            extSettings.addActionListener(e -> {
+                ExtDialogs.showSettings(this);
+                refreshRatesInfo();
+            });
             right.add(extSettings);
             header.add(right, BorderLayout.EAST);
             return header;
@@ -947,18 +955,18 @@ public class InvoicingDashboard extends JFrame {
         private void refreshRatesInfo() {
             new Thread(() -> {
                 String text;
-                try (InputStream is = RatesFile.open()) {
+                try (InputStream is = SettingsFile.open()) {
                     ReferenceData data = new ReferenceData();
                     data.load(is);
-                    text = "Rates.xlsx · " + data.getAllGroups().size() + " groups · "
+                    text = SettingsFile.NAME + " · " + data.getAllGroups().size() + " groups · "
                             + data.getEmployeeNames().size() + " employees";
                 } catch (Exception e) {
-                    text = "Rates.xlsx can't be read";
+                    text = SettingsFile.NAME + " can't be read";
                 }
                 String finalText = text;
                 SwingUtilities.invokeLater(() -> {
                     ratesInfo.setText(finalText);
-                    ratesInfo.setToolTipText(RatesFile.describeSource());
+                    ratesInfo.setToolTipText(SettingsFile.describeSource());
                 });
             }, "rates-info").start();
         }
@@ -1258,7 +1266,7 @@ public class InvoicingDashboard extends JFrame {
         content.setBackground(Color.WHITE);
 
         JLabel intro = new JLabel("<html>" + questions.size() + (questions.size() == 1 ? " employee needs" : " employees need")
-                + " a Group ID. The choices are saved in the Teams sheet of Rates.xlsx.<br>"
+                + " a Group ID. The choices are saved in the Teams sheet of Settings.xlsx.<br>"
                 + "Each list shows the groups with the employee's invoiced rate.</html>");
         intro.setFont(MAIN_FONT);
         content.add(intro, BorderLayout.NORTH);

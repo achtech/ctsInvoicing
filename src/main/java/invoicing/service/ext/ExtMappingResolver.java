@@ -65,7 +65,7 @@ public class ExtMappingResolver {
         if (changed) {
             try {
                 settings.saveMappings(saved.values());
-                log.accept("  - ExtCode Info: EXT mappings saved in " + settings.getFolder());
+                log.accept("  - ExtCode Info: EXT mappings saved in " + settings.getLocation());
             } catch (Exception e) {
                 log.accept("  ! ExtCode Warning: unable to save EXT mappings: " + e.getMessage());
             }

@@ -2,7 +2,7 @@ package invoicing.service;
 
 import invoicing.Helper.Helper;
 import invoicing.Helper.MonthReportStyle;
-import invoicing.Helper.RatesFile;
+import invoicing.Helper.SettingsFile;
 import invoicing.Helper.ReferenceData;
 import invoicing.entities.ServiceTeam;
 import invoicing.Helper.ExtSettings;
@@ -59,7 +59,7 @@ public class UnifiedExecutionService {
 
         /**
          * Asks the user, all at once, the Group ID of the employees that can't be decided automatically:
-         * missing from the Teams sheet of Rates.xlsx, or whose Teams group has another rate than the invoiced rate.
+         * missing from the Teams sheet of Settings.xlsx, or whose Teams group has another rate than the invoiced rate.
          * Returns employee number → chosen Group ID; an employee left out is not changed (empty map when cancelled
          * or when no UI is available).
          */
@@ -164,9 +164,9 @@ public class UnifiedExecutionService {
         listener.log("\n[1/3] Running Forecast By Rate...");
         try {
             ReferenceData referenceData = new ReferenceData();
-            try (InputStream dataStream = RatesFile.open()) {
+            try (InputStream dataStream = SettingsFile.open()) {
                 referenceData.load(dataStream);
-                listener.log("  - Rate: reference data from " + RatesFile.describeSource());
+                listener.log("  - Rate: reference data from " + SettingsFile.describeSource());
             } catch (Exception e) {
                 listener.log("  ! Rate Error loading " + ReferenceData.RESOURCE_FILE + ": " + e.getMessage());
                 listener.moduleFinished("Rate", false, ReferenceData.RESOURCE_FILE + " could not be read", null);
@@ -201,13 +201,13 @@ public class UnifiedExecutionService {
             GroupAssigner assigner = new GroupAssigner(referenceData, listener::chooseGroupIds, listener::log);
             assigner.assign(lines);
 
-            List<RatesFile.TeamMember> teamChanges = assigner.getTeamChanges();
+            List<SettingsFile.TeamMember> teamChanges = assigner.getTeamChanges();
             if (!teamChanges.isEmpty()) {
                 try {
-                    File saved = RatesFile.saveTeamMembers(teamChanges);
+                    File saved = SettingsFile.saveTeamMembers(teamChanges);
                     listener.log("  - Rate: " + teamChanges.size() + " employee(s) added or updated in the Teams sheet of " + saved.getAbsolutePath());
                 } catch (Exception e) {
-                    listener.log("  ! Rate Warning: could not save Teams changes to " + RatesFile.editableFile().getAbsolutePath()
+                    listener.log("  ! Rate Warning: could not save Teams changes to " + SettingsFile.editableFile().getAbsolutePath()
                             + " (is it open in Excel?): " + e.getMessage() + ". They are used for this run only.");
                 }
             }

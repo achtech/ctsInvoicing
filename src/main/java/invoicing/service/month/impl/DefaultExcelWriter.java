@@ -4,6 +4,7 @@ import invoicing.Helper.BankHolidays;
 import invoicing.Helper.EmployeeProjectReferenceData;
 import invoicing.Helper.Helper;
 import invoicing.Helper.MonthReportStyle;
+import invoicing.Helper.SheetColumns;
 import invoicing.service.month.ExcelWriter;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
@@ -69,18 +70,48 @@ public class DefaultExcelWriter implements ExcelWriter {
         return workbook;
     }
 
+    /**
+     * Columns of the "Ajustes" sheet, found by their titles in the first row. The defaults are the positions in files
+     * without the "Segmento de talento" column; newer files have it, which moves Cantidad, Tarifa and Facturación
+     * one column to the right.
+     */
+    private static final class AjustesColumns {
+        final int equipo;
+        final int descripcion;
+        final int fecha;
+        final int cantidad;
+        final int tarifaCliente;
+        final int facturacionCliente;
+
+        AjustesColumns(Sheet sheet) {
+            Row header = sheet == null ? null : sheet.getRow(sheet.getFirstRowNum());
+            equipo = column(header, 4, "Equipo");
+            descripcion = column(header, 6, "Descripción");
+            fecha = column(header, 7, "Fecha");
+            cantidad = column(header, 12, "Cantidad");
+            tarifaCliente = column(header, 15, "Tarifa cliente");
+            facturacionCliente = column(header, 16, "Facturación cliente");
+        }
+
+        private static int column(Row header, int defaultColumn, String title) {
+            int col = SheetColumns.find(header, title);
+            return col >= 0 ? col : defaultColumn;
+        }
+    }
+
     private List<Row> getAdjustmentSheetData(Workbook inputWorkbook, String ajustesSheetName, String serviceTeam, int month) {
         Sheet inputSheet = inputWorkbook.getSheet(ajustesSheetName);
         List<Row> rows = new ArrayList<>();
         if (inputSheet == null) {
             return rows;
         }
+        AjustesColumns cols = new AjustesColumns(inputSheet);
         for (Row inputRow : inputSheet) {
             if (inputRow.getRowNum() == 0) {
                 continue;
             }
-            Cell cellE = inputRow.getCell(4);
-            Cell cellH = inputRow.getCell(7);
+            Cell cellE = inputRow.getCell(cols.equipo);
+            Cell cellH = inputRow.getCell(cols.fecha);
             if (cellE == null || cellH == null) {
                 continue;
             }
@@ -181,6 +212,8 @@ public class DefaultExcelWriter implements ExcelWriter {
         }
 
         int month = yearMonth.getMonthValue();
+        AjustesColumns ajustes = new AjustesColumns(inputWorkbook.getSheet(ajustesSheetName));
+        FormulaEvaluator inputEvaluator = inputWorkbook.getCreationHelper().createFormulaEvaluator();
         for (Row adjRow : getAdjustmentSheetData(inputWorkbook, ajustesSheetName, serviceTeam, month)) {
             boolean zebra = dataRowIndices.size() % 2 == 1;
             Row outRow = sheet.createRow(rowIdx);
@@ -189,13 +222,14 @@ public class DefaultExcelWriter implements ExcelWriter {
 
             outRow.createCell(0).setCellStyle(style.center(zebra));
             Cell descCell = outRow.createCell(1);
-            descCell.setCellValue(adjRow.getCell(6) != null ? adjRow.getCell(6).getStringCellValue() : "");
+            Cell srcDesc = adjRow.getCell(ajustes.descripcion);
+            descCell.setCellValue(srcDesc != null ? srcDesc.toString().trim() : "");
             descCell.setCellStyle(style.text(zebra));
             outRow.createCell(2).setCellStyle(style.category(zebra));
 
-            BigDecimal workingHours = new BigDecimal(adjRow.getCell(12).getNumericCellValue());
-            BigDecimal hourlyRate = new BigDecimal(adjRow.getCell(15).getNumericCellValue());
-            BigDecimal adjustmentCost = new BigDecimal(adjRow.getCell(16).getNumericCellValue());
+            BigDecimal workingHours = BigDecimal.valueOf(SheetColumns.number(adjRow.getCell(ajustes.cantidad), inputEvaluator));
+            BigDecimal hourlyRate = BigDecimal.valueOf(SheetColumns.number(adjRow.getCell(ajustes.tarifaCliente), inputEvaluator));
+            BigDecimal adjustmentCost = BigDecimal.valueOf(SheetColumns.number(adjRow.getCell(ajustes.facturacionCliente), inputEvaluator));
             BigDecimal computedHours = workingHours;
             if (workingHours.compareTo(BigDecimal.ZERO) == 0 && adjustmentCost.compareTo(BigDecimal.ZERO) != 0) {
                 computedHours = hourlyRate.compareTo(BigDecimal.ZERO) == 0
@@ -537,7 +571,13 @@ public class DefaultExcelWriter implements ExcelWriter {
                 Cell thirdCell = newRow.createCell(3);
 
                 if (!description.isEmpty()) {
-                    BigDecimal exactRate = getExactValueFromSheet(inputWorkbook, sheetNameEs, description, 6);
+                    // "Tarifa Cliente" of this person in the Facturación sheet (column G in older files, H in newer
+                    // ones); the rate written in the Horas servicio line when the person is not found there.
+                    int tarifaCol = SheetColumns.find(inputWorkbook.getSheet(sheetNameEs), 6, "Tarifa Cliente");
+                    BigDecimal exactRate = getExactValueFromSheet(inputWorkbook, sheetNameEs, description, tarifaCol);
+                    if (exactRate.compareTo(BigDecimal.ZERO) == 0) {
+                        exactRate = input;
+                    }
                     thirdCell.setCellValue(Helper.round(exactRate.doubleValue()));
                 }
                 thirdCell.setCellStyle(currencyStyle);

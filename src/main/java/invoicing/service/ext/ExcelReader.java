@@ -1,9 +1,9 @@
 package invoicing.service.ext;
 
+import invoicing.Helper.SheetColumns;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.CellType;
-import org.apache.poi.ss.usermodel.CellValue;
 import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
@@ -21,6 +21,9 @@ import java.util.Locale;
 import java.util.Map;
 
 public class ExcelReader {
+
+    /** Column of "Facturación Cliente" in files without the "Segmento de Talento" / "Tarifa Centro" columns (H). */
+    private static final int DEFAULT_COST_COL = 7;
 
     public static class ServiceTeamRaw {
         private String label;
@@ -74,6 +77,7 @@ public class ExcelReader {
             FormulaEvaluator evaluator = wb.getCreationHelper().createFormulaEvaluator();
 
             String currentLabel = null;
+            int costCol = DEFAULT_COST_COL;
             Double lastCost = null;
             CellStyle lastStyle = null;
             Map<String, String> employees = new LinkedHashMap<>();
@@ -90,6 +94,10 @@ public class ExcelReader {
                         result.add(new ServiceTeamRaw(currentLabel, lastCost, lastStyle, employees));
                     }
                     currentLabel = b.getStringCellValue().trim();
+                    // The project header row also holds the column titles; newer files have extra columns
+                    // ("Segmento de Talento", "Tarifa Centro", "Facturación Centro"), so the cost column is found by title.
+                    int titled = SheetColumns.find(row, "Facturación Cliente");
+                    costCol = titled >= 0 ? titled : DEFAULT_COST_COL;
                     lastCost = null;
                     lastStyle = null;
                     employees = new LinkedHashMap<>();
@@ -103,17 +111,17 @@ public class ExcelReader {
                     }
                 }
 
-                Cell h = row.getCell(7);
-                if (h != null && currentLabel != null) {
-                    CellValue val = evaluator.evaluate(h);
+                Cell h = row.getCell(costCol);
+                if (h != null && currentLabel != null && !headerRow) {
                     lastStyle = h.getCellStyle();
-                    if (val != null && val.getCellType() == CellType.NUMERIC) {
-                        lastCost = val.getNumberValue();
+                    if (SheetColumns.isNumber(h, evaluator)) {
+                        // The last number of the block is its sub-total (Facturación Cliente of the project).
+                        lastCost = SheetColumns.number(h, evaluator);
                     }
                 }
 
                 boolean emptyRow = true;
-                for (int c = 0; c < 8; c++) {
+                for (int c = 0; c <= Math.max(7, costCol); c++) {
                     Cell cc = row.getCell(c);
                     if (cc != null && cc.getCellType() != CellType.BLANK && !cc.toString().trim().isEmpty()) {
                         emptyRow = false;

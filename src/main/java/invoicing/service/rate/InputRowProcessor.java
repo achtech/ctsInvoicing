@@ -1,10 +1,13 @@
 package invoicing.service.rate;
 
 import invoicing.Helper.ReferenceData;
+import invoicing.Helper.SheetColumns;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
+import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Workbook;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -46,6 +49,8 @@ public class InputRowProcessor {
     private static final int DEFAULT_FACTURACION_CLIENTE = 7;
 
     private final DataFormatter formatter = new DataFormatter(Locale.US);
+    private FormulaEvaluator evaluator;
+    private Workbook evaluatorWorkbook;
 
     private int tipoCol = DEFAULT_TIPO;
     private int cantidadCol = DEFAULT_CANTIDAD;
@@ -228,29 +233,16 @@ public class InputRowProcessor {
         return formatter.formatCellValue(cell).trim();
     }
 
-    /** Numeric value of a cell (formulas use their cached result); text such as "14,01" is parsed too. */
-    private static double number(Cell cell) {
+    /** Numeric value of a cell: formulas are computed (the input files may not hold their results); text such as "14,01" is parsed too. */
+    private double number(Cell cell) {
         if (cell == null) {
             return 0.0;
         }
-        CellType type = cell.getCellType() == CellType.FORMULA ? cell.getCachedFormulaResultType() : cell.getCellType();
-        if (type == CellType.NUMERIC) {
-            return cell.getNumericCellValue();
+        Workbook wb = cell.getSheet().getWorkbook();
+        if (evaluator == null || evaluatorWorkbook != wb) {
+            evaluator = wb.getCreationHelper().createFormulaEvaluator();
+            evaluatorWorkbook = wb;
         }
-        if (type == CellType.STRING) {
-            String value = cell.getStringCellValue().trim().replace(" ", "");
-            if (value.isEmpty()) {
-                return 0.0;
-            }
-            if (value.contains(",") && value.contains(".")) {
-                value = value.replace(".", "");
-            }
-            try {
-                return Double.parseDouble(value.replace(',', '.'));
-            } catch (NumberFormatException e) {
-                return 0.0;
-            }
-        }
-        return 0.0;
+        return SheetColumns.number(cell, evaluator);
     }
 }

@@ -1,7 +1,9 @@
 package invoicing.service.rate;
 
+import invoicing.Helper.SheetColumns;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
+import org.apache.poi.ss.usermodel.FormulaEvaluator;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
@@ -95,15 +97,16 @@ public class InputFilesReader {
         if (column < 0) {
             return null;
         }
+        // The total is a formula; files exported by the invoicing system don't hold its result, so it is computed.
+        FormulaEvaluator evaluator = sheet.getWorkbook().getCreationHelper().createFormulaEvaluator();
         for (int r = totalRow.getRowNum() + 1; r <= Math.min(sheet.getLastRowNum(), totalRow.getRowNum() + 6); r++) {
             Row row = sheet.getRow(r);
             Cell cell = row == null ? null : row.getCell(column);
             if (cell == null) {
                 continue;
             }
-            CellType type = cell.getCellType() == CellType.FORMULA ? cell.getCachedFormulaResultType() : cell.getCellType();
-            if (type == CellType.NUMERIC) {
-                return cell.getNumericCellValue();
+            if (SheetColumns.isNumber(cell, evaluator)) {
+                return SheetColumns.number(cell, evaluator);
             }
         }
         return null;

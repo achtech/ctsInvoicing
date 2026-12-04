@@ -344,23 +344,27 @@ public class Helper {
         }
     }
 
+    private static final java.util.regex.Pattern EUR_AMOUNT =
+            java.util.regex.Pattern.compile("([0-9]+(?:[.,][0-9]+)?)\\s*EUR");
+
+    /**
+     * The rate written in a "Horas servicio" label, e.g. 14.59 for
+     * "CMOR > … > INS-026696-00015 - Tarifa 14,59 EUR - Operativas". Only the part after the last " > " is read,
+     * and when it holds two amounts ("old / new") the last one is used. Whatever follows the amount
+     * ("Operativas", "(Operative)", "[Líder] Automatización Importe Variable", …) is ignored.
+     */
     public static Double getRates(String input) {
         String[] parts = input.split(" > ");
-        String[] lastSectionParts = parts[parts.length - 1].split(" - ", 2);
-        String[] currencyParts = lastSectionParts[1].split("/");
-        String oldRate = currencyParts.length == 1 ?currencyParts[0] : currencyParts[1];
-        String result = oldRate.replace(" EUR", "").replace(",", ".").trim();
-        result = result.contains(" (Operative)") ? result.replace(" (Operative)","") : result.contains(" (Ajuste)") ? result.replace(" (Ajuste)","") : result;
-        result = result.contains(" - Operativa") ? result.replace(" - Operativa","") : result.contains(" (Ajuste)") ? result.replace(" (Ajuste)","") : result;
-        result = result.contains(" - Operative") ? result.replace(" - Operative","") : result.contains(" (Ajuste)") ? result.replace(" (Ajuste)","") : result;
-        result = result.contains("Tarifa ") ? result.replace("Tarifa ","") : result;
-        result = result.contains(" (Variable amount automation management) ") ? result.replace(" (Variable amount automation management) ","") : result;
-        result = result.contains("- Variable amount automation management") ? result.replace("- Variable amount automation management","") : result;
-        try {
-            return Double.parseDouble(result);
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Failed to parse EUR value: " + result, e);
+        String lastSection = parts[parts.length - 1];
+        java.util.regex.Matcher matcher = EUR_AMOUNT.matcher(lastSection);
+        String found = null;
+        while (matcher.find()) {
+            found = matcher.group(1);
         }
+        if (found == null) {
+            throw new IllegalArgumentException("Failed to parse EUR value: no rate in '" + input + "'");
+        }
+        return Double.parseDouble(found.replace(',', '.'));
     }
 
     public static String getColumnLetter(int columnIndex) {

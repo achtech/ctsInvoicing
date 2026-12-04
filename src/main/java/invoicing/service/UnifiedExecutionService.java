@@ -833,11 +833,12 @@ public class UnifiedExecutionService {
     }
 
     private String toEnglishMonthName(String monthSpanish, LocalDateTime now) {
-        int year = now.getYear();
         int monthNum = monthNumber(monthSpanish);
         if (monthNum < 1 || monthNum > 12) {
             return monthSpanish;
         }
+        // The year closest to today, so a run in December names the following January "January <next year>".
+        int year = invoicing.Helper.BankHolidays.yearClosestToToday(monthNum);
         return Month.of(monthNum).getDisplayName(java.time.format.TextStyle.FULL, Locale.US) + " " + year;
     }
 
